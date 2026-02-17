@@ -21,52 +21,41 @@ def bose_operator(eigenvalues: torch.Tensor,
     """
     Applies the Bose operator (Curvature Condensation) to eigenvalues.
     
-    Ref: "Curvature Condensation: SABER uses... Mass Targeting... Tail Capping"
+    Splits eigenvalues into head (top-k by mass) and tail, applying
+    damped inversion to head modes and a hard cap to tail modes.
     
     Args:
         eigenvalues: Tensor of eigenvalues (assumed annealed).
-        lambda_tail: Inverse weight for tail modes (the hard cap).
+        lambda_tail: Inverse weight for tail modes (hard cap).
         mass_target: Fraction of total mass to preserve in the head.
         lambda_t: Base damping for head modes.
         
     Returns:
-        weights_sorted: Weights for the inverse reconstruction, corresponding to
-                        the DESCENDING order of input eigenvalues.
+        weights_sorted: Inverse weights in descending eigenvalue order.
         indices: Indices to map back to the original order.
     """
-    # 1. Sort eigenvalues descending to identify "Head" vs "Tail"
+    # Sort eigenvalues descending to identify head vs tail
     sorted_vals, indices = torch.sort(eigenvalues, descending=True)
     
-    # 2. Determine Condensation Rank k* (Mass Targeting)
+    # Determine condensation rank k* via mass targeting
     total_mass = sorted_vals.sum()
     p_i = sorted_vals / (total_mass + 1e-10) 
     cumulative_mass = torch.cumsum(p_i, dim=0)
     
     mask = cumulative_mass >= mass_target
     if mask.any():
-        # k* is the number of modes kept. Index is 0-based.
-        # If mask[i] is True, we have reached target at index i.
-        # We include index i, so count is i+1.
         k_star = (mask.nonzero(as_tuple=True)[0][0]).item() + 1
     else:
         k_star = len(eigenvalues)
 
-    # 3. Apply Weights (Head vs Tail)
-    # Head: damp with lambda_t. Weight = 1 / (sigma + lambda_t)
+    # Head: damped inverse weights
     head_vals = sorted_vals[:k_star]
     head_weights = 1.0 / (head_vals + lambda_t)
     
-    # Tail: Hard cap. Weight = 1 / lambda_tail. 
-    # Paper: "imposes a hard cap on the tail... preventing them from dominating"
-    # The tail eigenvalues are effectively replaced by 'lambda_tail' in the denominator?
-    # Or implies the update is scaled?
-    # Spec says: "Tail Capping... imposes a hard cap on the tail". 
-    # Usually this means the inverse eigenvalue is clamped to 1/lambda_tail.
-    
+    # Tail: hard-capped inverse weights
     tail_len = len(sorted_vals) - k_star
     tail_weights = torch.full((tail_len,), 1.0 / lambda_tail, device=eigenvalues.device)
     
-    # Combine
     weights_sorted = torch.cat([head_weights, tail_weights])
     
     return weights_sorted, indices

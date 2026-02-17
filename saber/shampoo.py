@@ -2,19 +2,16 @@ import torch
 from torch.optim.optimizer import Optimizer
 
 def _matrix_power(matrix: torch.Tensor, power: float, spy_dict: dict = None, step: int = 0) -> torch.Tensor:
-    # use CPU for svd for speed up
+    """Computes matrix^power via eigendecomposition. Uses CPU for numerical stability."""
     device = matrix.device
     matrix = matrix.cpu()
-    # Add numerical stability jitter
-    matrix.add_(torch.eye(matrix.size(0)) * 1e-6)
+    matrix.add_(torch.eye(matrix.size(0)) * 1e-6)  # numerical stability
     try:
-        # matrix is symmetric (G*G^T), so eigh is valid and more robust than svd
         evals, evecs = torch.linalg.eigh(matrix)
         evals = evals.clamp(min=1e-8)
         
-        # [SPY] Capture Inverse Eigen-Gains
+        # Capture inverse eigen-gains for spectral analysis
         if spy_dict is not None and matrix.shape[0] > 64 and len(spy_dict) < 5:
-             # Gain = evals ^ power. (power is negative)
              gains = evals.pow(power)
              key = f"step_{step}_dim_{matrix.shape[0]}"
              if key not in spy_dict:
@@ -25,22 +22,18 @@ def _matrix_power(matrix: torch.Tensor, power: float, spy_dict: dict = None, ste
         return torch.eye(matrix.size(0), device=device)
 
 class Shampoo(Optimizer):
-    """Implements Shampoo Optimizer Algorithm.
-
-    It has been proposed in `Shampoo: Preconditioned Stochastic Tensor
-    Optimization`__.
-
-    Arguments:
-        params: iterable of parameters to optimize or dicts defining
-            parameter groups
-        lr: learning rate (default: 1e-3)
-        momentum: momentum factor (default: 0)
-        weight_decay: weight decay (L2 penalty) (default: 0)
-        epsilon: epsilon added to each mat_gbar_j for numerical stability
-            (default: 1e-4)
-        update_freq: update frequency to compute inverse (default: 1)
-
-    __ https://arxiv.org/abs/1802.09568
+    """
+    Shampoo Preconditioned Stochastic Tensor Optimization.
+    
+    Reference: https://arxiv.org/abs/1802.09568
+    
+    Args:
+        params: Iterable of parameters to optimize.
+        lr: Learning rate (default: 1e-1).
+        momentum: Momentum factor (default: 0).
+        weight_decay: L2 penalty (default: 0).
+        epsilon: Numerical stability term for preconditioner init (default: 1e-4).
+        update_freq: Frequency of inverse preconditioner updates (default: 1).
     """
 
     def __init__(
@@ -53,17 +46,15 @@ class Shampoo(Optimizer):
         update_freq: int = 1,
     ):
         if lr < 0.0:
-            raise ValueError("Invalid learning rate: {}".format(lr))
+            raise ValueError(f"Invalid learning rate: {lr}")
         if momentum < 0.0:
-            raise ValueError("Invalid momentum value: {}".format(momentum))
+            raise ValueError(f"Invalid momentum value: {momentum}")
         if weight_decay < 0.0:
-            raise ValueError(
-                "Invalid weight_decay value: {}".format(weight_decay)
-            )
+            raise ValueError(f"Invalid weight_decay value: {weight_decay}")
         if epsilon < 0.0:
-            raise ValueError("Invalid epsilon value: {}".format(epsilon))
+            raise ValueError(f"Invalid epsilon value: {epsilon}")
         if update_freq < 1:
-            raise ValueError("Invalid update_freq value: {}".format(update_freq))
+            raise ValueError(f"Invalid update_freq value: {update_freq}")
 
         defaults = dict(
             lr=lr,
@@ -74,12 +65,8 @@ class Shampoo(Optimizer):
         )
         super(Shampoo, self).__init__(params, defaults)
 
-    def step(self, closure = None):
-        """Performs a single optimization step.
-
-        Arguments:
-            closure: A closure that reevaluates the model and returns the loss.
-        """
+    def step(self, closure=None):
+        """Performs a single optimization step."""
         loss = None
         if closure is not None:
             loss = closure()
@@ -94,37 +81,30 @@ class Shampoo(Optimizer):
                 state = self.state[p]
                 momentum = group["momentum"]
                 weight_decay = group["weight_decay"]
+
                 if len(state) == 0:
                     state["step"] = 0
                     if momentum > 0:
                         state["momentum_buffer"] = grad.clone()
                     for dim_id, dim in enumerate(grad.size()):
-                        # precondition matrices
-                        state["precond_{}".format(dim_id)] = group[
-                            "epsilon"
-                        ] * torch.eye(dim, out=grad.new(dim, dim))
-                        state[
-                            "inv_precond_{dim_id}".format(dim_id=dim_id)
-                        ] = grad.new(dim, dim).zero_()
+                        state[f"precond_{dim_id}"] = group["epsilon"] * torch.eye(dim, out=grad.new(dim, dim))
+                        state[f"inv_precond_{dim_id}"] = grad.new(dim, dim).zero_()
 
                 if momentum > 0:
-                    grad.mul_(1 - momentum).add_(
-                        state["momentum_buffer"], alpha=momentum
-                    )
+                    grad.mul_(1 - momentum).add_(state["momentum_buffer"], alpha=momentum)
 
                 if weight_decay > 0:
                     grad.add_(p.data, alpha=group["weight_decay"])
 
-                # [SPY] Init dict
+                # Init spectral gains capture
                 if not hasattr(self, 'captured_spectral_gains'):
                     self.captured_spectral_gains = {}
 
-                # See Algorithm 2 for detail
+                # Precondition each tensor dimension
                 for dim_id, dim in enumerate(grad.size()):
-                    precond = state["precond_{}".format(dim_id)]
-                    inv_precond = state["inv_precond_{}".format(dim_id)]
+                    precond = state[f"precond_{dim_id}"]
+                    inv_precond = state[f"inv_precond_{dim_id}"]
 
-                    # mat_{dim_id}(grad)
                     grad = grad.transpose_(0, dim_id).contiguous()
                     transposed_size = grad.size()
                     grad = grad.view(dim, -1)
@@ -140,14 +120,10 @@ class Shampoo(Optimizer):
                         ))
 
                     if dim_id == order - 1:
-                        # finally
                         grad = grad_t @ inv_precond
-                        # grad: (-1, last_dim)
                         grad = grad.view(original_size)
                     else:
-                        # if not final
                         grad = inv_precond @ grad
-                        # grad (dim, -1)
                         grad = grad.view(transposed_size)
 
                 state["step"] += 1
