@@ -1,0 +1,366 @@
+import argparse
+import time
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, TensorDataset
+
+from saber.optimizer import SaberKFAC
+
+
+@dataclass
+class GPTConfig:
+    vocab_size: int = 50257
+    d_model: int = 96
+    n_heads: int = 4
+    d_ff: int = 384
+    n_layers: int = 5
+    max_seq_len: int = 128
+    dropout: float = 0.1
+
+
+class CausalSelfAttention(nn.Module):
+    def __init__(self, config: GPTConfig):
+        super().__init__()
+        self.n_heads = config.n_heads
+        self.head_dim = config.d_model // config.n_heads
+        self.qkv_proj = nn.Linear(config.d_model, 3 * config.d_model, bias=False)
+        self.out_proj = nn.Linear(config.d_model, config.d_model, bias=False)
+        self.attn_drop = nn.Dropout(config.dropout)
+        self.resid_drop = nn.Dropout(config.dropout)
+        self.register_buffer(
+            "mask",
+            torch.tril(torch.ones(config.max_seq_len, config.max_seq_len)).view(
+                1, 1, config.max_seq_len, config.max_seq_len
+            ),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        batch_size, seq_len, channels = x.size()
+        qkv = self.qkv_proj(x)
+        q, k, v = qkv.split(channels, dim=-1)
+
+        q = q.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        k = k.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        v = v.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+
+        attn = (q @ k.transpose(-2, -1)) * (self.head_dim ** -0.5)
+        attn = attn.masked_fill(self.mask[:, :, :seq_len, :seq_len] == 0, float("-inf"))
+        attn = F.softmax(attn, dim=-1)
+        attn = self.attn_drop(attn)
+
+        out = (attn @ v).transpose(1, 2).contiguous().view(batch_size, seq_len, channels)
+        return self.resid_drop(self.out_proj(out))
+
+
+class FeedForward(nn.Module):
+    def __init__(self, config: GPTConfig):
+        super().__init__()
+        self.fc1 = nn.Linear(config.d_model, config.d_ff)
+        self.fc2 = nn.Linear(config.d_ff, config.d_model)
+        self.drop = nn.Dropout(config.dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.drop(self.fc2(F.gelu(self.fc1(x))))
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, config: GPTConfig):
+        super().__init__()
+        self.ln1 = nn.LayerNorm(config.d_model)
+        self.attn = CausalSelfAttention(config)
+        self.ln2 = nn.LayerNorm(config.d_model)
+        self.ff = FeedForward(config)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.attn(self.ln1(x))
+        x = x + self.ff(self.ln2(x))
+        return x
+
+
+class GPT(nn.Module):
+    def __init__(self, config: GPTConfig):
+        super().__init__()
+        self.config = config
+        self.tok_emb = nn.Embedding(config.vocab_size, config.d_model)
+        self.pos_emb = nn.Embedding(config.max_seq_len, config.d_model)
+        self.drop = nn.Dropout(config.dropout)
+        self.blocks = nn.ModuleList([TransformerBlock(config) for _ in range(config.n_layers)])
+        self.ln_f = nn.LayerNorm(config.d_model)
+        self.head = nn.Linear(config.d_model, config.vocab_size, bias=False)
+
+        # Weight tying
+        self.head.weight = self.tok_emb.weight
+
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            elif isinstance(module, nn.LayerNorm):
+                nn.init.ones_(module.weight)
+                nn.init.zeros_(module.bias)
+
+    def forward(self, idx: torch.Tensor) -> torch.Tensor:
+        _, seq_len = idx.size()
+        pos = torch.arange(0, seq_len, dtype=torch.long, device=idx.device)
+        x = self.drop(self.tok_emb(idx) + self.pos_emb(pos))
+        for block in self.blocks:
+            x = block(x)
+        x = self.ln_f(x)
+        return self.head(x)
+
+
+def build_dataset(config: GPTConfig, num_tokens: int = 2_560_000) -> TensorDataset:
+    """Stream FineWeb-Edu, tokenize with tiktoken, chunk into fixed-length sequences."""
+    try:
+        import tiktoken
+    except ImportError as exc:
+        raise ImportError("tiktoken is required for dataset tokenization. Install dependencies from requirements.txt.") from exc
+
+    try:
+        from datasets import load_dataset
+    except ImportError as exc:
+        raise ImportError("datasets is required for streaming FineWeb-Edu. Install dependencies from requirements.txt.") from exc
+
+    print("Loading tokenizer...")
+    enc = tiktoken.get_encoding("gpt2")
+
+    print("Streaming FineWeb-Edu and tokenizing...")
+    ds = load_dataset(
+        "HuggingFaceFW/fineweb-edu",
+        name="sample-10BT",
+        split="train",
+        streaming=True,
+    )
+
+    seq_len = config.max_seq_len + 1
+    all_tokens = []
+    for example in ds:
+        tokens = enc.encode_ordinary(example["text"])
+        all_tokens.extend(tokens)
+        if len(all_tokens) >= num_tokens:
+            break
+
+    num_sequences = len(all_tokens) // seq_len
+    all_tokens = all_tokens[: num_sequences * seq_len]
+    data = torch.tensor(all_tokens, dtype=torch.long).view(num_sequences, seq_len)
+
+    print(f"Dataset: {num_sequences} sequences, {num_sequences * config.max_seq_len:,} tokens")
+    return TensorDataset(data[:, :-1], data[:, 1:])
+
+
+def resolve_device(device_arg: str) -> torch.device:
+    if device_arg == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device_arg == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA requested but not available. Use --device auto or --device cpu.")
+    return torch.device(device_arg)
+
+
+def set_seed(seed: int) -> None:
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def validate_saber_coverage(model: nn.Module) -> None:
+    """Fail if any trainable parameters are not handled by SABER's supported layer types."""
+    supported_param_ids = set()
+
+    for module in model.modules():
+        if isinstance(module, (nn.Linear, nn.Conv2d)):
+            if getattr(module, "weight", None) is not None and module.weight.requires_grad:
+                supported_param_ids.add(id(module.weight))
+            if getattr(module, "bias", None) is not None and module.bias.requires_grad:
+                supported_param_ids.add(id(module.bias))
+
+    uncovered = [
+        name
+        for name, param in model.named_parameters()
+        if param.requires_grad and id(param) not in supported_param_ids
+    ]
+
+    if uncovered:
+        preview_count = 8
+        preview = ", ".join(uncovered[:preview_count])
+        remaining = len(uncovered) - preview_count
+        if remaining > 0:
+            preview = f"{preview}, ... (+{remaining} more)"
+        raise ValueError(
+            "SABER only supports parameters in Linear/Conv2d modules for this implementation. "
+            f"Found {len(uncovered)} unsupported trainable parameters: {preview}"
+        )
+
+
+def build_optimizer(model: nn.Module, args: argparse.Namespace):
+    if args.optimizer == "adamw":
+        lr = 3e-4 if args.lr is None else args.lr
+        optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=lr,
+            weight_decay=args.weight_decay,
+        )
+        hyperparams = {
+            "lr": lr,
+            "weight_decay": args.weight_decay,
+        }
+        return optimizer, hyperparams
+
+    if args.optimizer == "saber":
+        validate_saber_coverage(model)
+        lr = 1e-3 if args.lr is None else args.lr
+        optimizer = SaberKFAC(
+            model,
+            lr=lr,
+            damping=args.damping,
+            update_freq=args.update_freq,
+            momentum=args.momentum,
+            weight_decay=args.weight_decay,
+            warmup_steps=args.warmup_steps,
+        )
+        hyperparams = {
+            "lr": lr,
+            "weight_decay": args.weight_decay,
+            "damping": args.damping,
+            "update_freq": args.update_freq,
+            "momentum": args.momentum,
+            "warmup_steps": args.warmup_steps,
+        }
+        return optimizer, hyperparams
+
+    raise ValueError(f"Unknown optimizer: {args.optimizer}")
+
+
+def run_training(
+    model: nn.Module,
+    loader: DataLoader,
+    optimizer,
+    config: GPTConfig,
+    args: argparse.Namespace,
+    device: torch.device,
+):
+    model.train()
+    step = 0
+    start_time = time.time()
+
+    for epoch in range(1, args.epochs + 1):
+        for input_ids, targets in loader:
+            if step >= args.max_steps:
+                break
+
+            input_ids = input_ids.to(device)
+            targets = targets.to(device)
+
+            optimizer.zero_grad()
+            logits = model(input_ids)
+            loss = F.cross_entropy(
+                logits.view(-1, config.vocab_size),
+                targets.view(-1),
+            )
+            loss.backward()
+
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
+
+            if step % args.log_interval == 0:
+                elapsed = time.time() - start_time
+                print(f"Step {step:5d} | Loss {loss.item():.4f} | Time {elapsed:.1f}s")
+
+            step += 1
+
+        if step >= args.max_steps:
+            break
+
+    total_time = time.time() - start_time
+    print(f"\nTraining complete. {step} steps in {total_time:.1f}s")
+    return step, total_time
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train a GPT-style transformer on streamed FineWeb-Edu")
+    parser.add_argument(
+        "--optimizer",
+        type=str,
+        default="adamw",
+        choices=["adamw", "saber"],
+        help="Optimizer to use (default: adamw)",
+    )
+    parser.add_argument("--epochs", type=int, default=100, help="Number of epochs (default: 100)")
+    parser.add_argument("--batch-size", type=int, default=24, help="Batch size (default: 24)")
+    parser.add_argument("--max-steps", type=int, default=3000, help="Maximum training steps (default: 3000)")
+    parser.add_argument("--log-interval", type=int, default=50, help="Logging interval in steps (default: 50)")
+    parser.add_argument(
+        "--num-tokens",
+        type=int,
+        default=2_560_000,
+        help="Number of tokens to stream/tokenize for training dataset (default: 2560000)",
+    )
+    parser.add_argument(
+        "--checkpoint-path",
+        type=str,
+        default="gpt_saber_pretrained.pt",
+        help="Path to save model checkpoint (default: gpt_saber_pretrained.pt)",
+    )
+
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=None,
+        help="Learning rate override (default: adamw=3e-4, saber=1e-3)",
+    )
+    parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay (default: 0.01)")
+
+    parser.add_argument("--damping", type=float, default=0.01, help="SABER damping (default: 0.01)")
+    parser.add_argument("--update-freq", type=int, default=50, help="SABER inverse update frequency (default: 50)")
+    parser.add_argument("--momentum", type=float, default=0.9, help="SABER momentum (default: 0.9)")
+    parser.add_argument("--warmup-steps", type=int, default=500, help="SABER warmup steps (default: 500)")
+
+    parser.add_argument("--seed", type=int, default=1, help="Random seed (default: 1)")
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        choices=["auto", "cpu", "cuda"],
+        help="Device selection (default: auto)",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    set_seed(args.seed)
+
+    device = resolve_device(args.device)
+    print(f"Device: {device}")
+
+    config = GPTConfig()
+    model = GPT(config).to(device)
+
+    num_params = sum(p.numel() for p in model.parameters())
+    print(f"Model parameters: {num_params / 1e6:.2f}M")
+
+    optimizer, hyperparams = build_optimizer(model, args)
+    formatted_hparams = ", ".join(f"{k}={v}" for k, v in hyperparams.items())
+    print(f"Optimizer: {args.optimizer} ({formatted_hparams})")
+
+    dataset = build_dataset(config, num_tokens=args.num_tokens)
+    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, drop_last=True)
+
+    run_training(model, loader, optimizer, config, args, device)
+
+    torch.save(model.state_dict(), args.checkpoint_path)
+    print(f"Checkpoint saved to {args.checkpoint_path}")
+
+
+if __name__ == "__main__":
+    main()
+
+

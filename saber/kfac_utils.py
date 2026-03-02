@@ -34,6 +34,12 @@ class KFACUtils:
             a = input[0] if isinstance(input, tuple) else input
             g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
 
+            # Handle 3D inputs from transformer layers: (B, T, D) -> (B*T, D)
+            if a.dim() == 3:
+                a = a.reshape(-1, a.shape[-1])
+            if g.dim() == 3:
+                g = g.reshape(-1, g.shape[-1])
+
             # Append homogeneous coordinate for bias
             if layer.bias is not None:
                 ones = torch.ones_like(a[:, :1])

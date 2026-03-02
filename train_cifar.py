@@ -1,4 +1,5 @@
 
+import argparse
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -111,6 +112,14 @@ def test(model, device, test_loader):
     return accuracy, test_loss
 
 def main():
+    parser = argparse.ArgumentParser(description='CIFAR-10 ResNet-20 Training')
+    parser.add_argument('--optimizer', type=str, default='SABER-Standard',
+                        choices=['SGD', 'Adam', 'Shampoo', 'SABER-Standard'],
+                        help='Optimizer to use (default: SABER-Standard)')
+    parser.add_argument('--epochs', type=int, default=2, help='Number of epochs (default: 2)')
+    parser.add_argument('--batch-size', type=int, default=64, help='Batch size (default: 64)')
+    args = parser.parse_args()
+
     use_cuda = torch.cuda.is_available()
     device = torch.device("cuda" if use_cuda else "cpu")
     print(f"Using device: {device}")
@@ -123,55 +132,38 @@ def main():
 
     train_dataset = datasets.CIFAR10('../data', train=True, download=True, transform=transform)
     test_dataset = datasets.CIFAR10('../data', train=False, transform=transform)
-    
+
     # Subsample for faster local verification (10% of data)
     subset_indices = list(range(0, len(train_dataset), 50000 // 5000))[:5000]
     train_dataset = torch.utils.data.Subset(train_dataset, subset_indices)
     test_dataset = torch.utils.data.Subset(test_dataset, list(range(0, 1000))) # 1000 test images
 
-    # Use smaller batch size if CPU, but SABER likes larger batches
-    batch_size = 64 # Reduced for CPU RAM safety check
-    train_loader = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    train_loader = torch.utils.data.DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True)
     test_loader = torch.utils.data.DataLoader(test_dataset, batch_size=1000, shuffle=False)
 
-    from saber.shampoo import Shampoo
+    opt_name = args.optimizer
+    print(f"\n=== Training with {opt_name} ===")
+    model = ResNet20().to(device)
 
-    optimizers_to_test = ['SGD', 'Adam', 'Shampoo', 'SABER-Standard'] 
+    if opt_name == 'SGD':
+        optimizer = optim.SGD(model.parameters(), lr=0.1, momentum=0.9, weight_decay=5e-4)
+    elif opt_name == 'Adam':
+        optimizer = optim.Adam(model.parameters(), lr=0.001)
+    elif opt_name == 'Shampoo':
+        from saber.shampoo import Shampoo
+        optimizer = Shampoo(model.parameters(), lr=0.01, momentum=0.9, update_freq=10)
+    elif opt_name == 'SABER-Standard':
+        optimizer = SaberKFAC(model, lr=0.01, update_freq=10)
 
-    results = {}
+    total_time = 0
+    for epoch in range(1, args.epochs + 1):
+        loss, t = train(model, device, train_loader, optimizer, epoch)
+        total_time += t
 
-    for opt_name in optimizers_to_test:
-        print(f"\n=== Training with {opt_name} ===")
-        model = ResNet20().to(device)
-        
-        if opt_name == 'SGD':
-            optimizer = optim.SGD(model.parameters(), lr=0.1, momentum=0.9, weight_decay=5e-4)
-        elif opt_name == 'Adam':
-            optimizer = optim.Adam(model.parameters(), lr=0.001)
-        elif opt_name == 'Shampoo':
-            # Shampoo typically needs simpler params, try lr=0.1 or 0.01
-            optimizer = Shampoo(model.parameters(), lr=0.01, momentum=0.9, update_freq=10)
-        elif opt_name == 'SABER-Standard':
-            # Use standard update frequency (10) to verify correctness/convergence first
-            optimizer = SaberKFAC(model, lr=0.01, update_freq=10) 
-        elif opt_name == 'SABER-Amortized':
-            continue
-        
-        total_time = 0
-        epochs = 2 # Short run for verification
-        
-        for epoch in range(1, epochs + 1):
-            loss, t = train(model, device, train_loader, optimizer, epoch)
-            total_time += t
-            
-        acc, test_loss = test(model, device, test_loader)
-        results[opt_name] = {'Accuracy': acc, 'Time': total_time, 'Loss': test_loss}
+    acc, test_loss = test(model, device, test_loader)
 
-    print("\n=== Final CIFAR-10 Results (ResNet-20) ===")
-    print(f"{'Optimizer':<20} | {'Acc (%)':<10} | {'Time (s)':<10} | {'Loss':<10}")
-    print("-" * 55)
-    for name, res in results.items():
-        print(f"{name:<20} | {res['Accuracy']:<10.2f} | {res['Time']:<10.2f} | {res['Loss']:<10.4f}")
+    print(f"\n=== Results ({opt_name}, ResNet-20) ===")
+    print(f"Accuracy: {acc:.2f}% | Time: {total_time:.2f}s | Loss: {test_loss:.4f}")
 
 if __name__ == '__main__':
     main()

@@ -51,7 +51,7 @@ class SaberKFAC(optim.Optimizer):
                     'g_factor': None,
                     'inv_a': None,
                     'inv_g': None
-                }
+                }   
                 module.register_forward_hook(self._save_input)
                 module.register_full_backward_hook(self._save_grad_output)
 
@@ -189,7 +189,7 @@ class SaberKFAC(optim.Optimizer):
                  inv_a = state.get('inv_a')
                  inv_g = state.get('inv_g')
                  spatial_size = state.get('spatial_size', 1)
-                 
+
                  grad = module.weight.grad
                  
                  if inv_a is not None and inv_g is not None:
@@ -198,14 +198,14 @@ class SaberKFAC(optim.Optimizer):
                      
                      # Reshape conv weight grad to 2D: (C_out, C_in*k*k)
                      grad_reshape = grad.view(grad.shape[0], -1) if is_conv else grad
-                         
+
                      # Concatenate bias gradient if needed
                      if module.bias is not None and module.bias.grad is not None and inv_a.shape[0] != grad_reshape.shape[1]:
                          grad_b = module.bias.grad.unsqueeze(1)
                          grad_full = torch.cat([grad_reshape, grad_b], dim=1)
                      else:
                          grad_full = grad_reshape
-                         
+
                      # Preconditioned gradient: G^{-1} @ grad @ A^{-1}
                      if inv_g.shape[0] != grad_full.shape[0] or inv_a.shape[0] != grad_full.shape[1]:
                          pass  # Shape mismatch fallback
