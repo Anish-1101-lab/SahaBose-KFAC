@@ -176,7 +176,7 @@ def validate_saber_coverage(model: nn.Module) -> None:
     supported_param_ids = set()
 
     for module in model.modules():
-        if isinstance(module, (nn.Linear, nn.Conv2d)):
+        if isinstance(module, (nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding)):
             if getattr(module, "weight", None) is not None and module.weight.requires_grad:
                 supported_param_ids.add(id(module.weight))
             if getattr(module, "bias", None) is not None and module.bias.requires_grad:
@@ -195,7 +195,7 @@ def validate_saber_coverage(model: nn.Module) -> None:
         if remaining > 0:
             preview = f"{preview}, ... (+{remaining} more)"
         raise ValueError(
-            "SABER only supports parameters in Linear/Conv2d modules for this implementation. "
+            "SABER currently supports parameters in Linear/Conv2d/LayerNorm/Embedding modules for this implementation. "
             f"Found {len(uncovered)} unsupported trainable parameters: {preview}"
         )
 
@@ -362,5 +362,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
 

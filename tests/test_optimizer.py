@@ -50,3 +50,44 @@ def test_saber_conv_step():
     state = optimizer.module_states[model]
     assert state['a_factor'] is not None
     assert state['g_factor'] is not None
+
+
+def test_saber_embedding_layernorm_step():
+    class TinyLM(nn.Module):
+        def __init__(self, vocab=17, d_model=8):
+            super().__init__()
+            self.emb = nn.Embedding(vocab, d_model)
+            self.ln = nn.LayerNorm(d_model)
+            self.head = nn.Linear(d_model, vocab, bias=False)
+            self.head.weight = self.emb.weight  # tied weights
+
+        def forward(self, idx):
+            x = self.emb(idx)
+            x = self.ln(x)
+            return self.head(x)
+
+    torch.manual_seed(0)
+    model = TinyLM()
+    optimizer = SaberKFAC(model, lr=0.01, update_freq=1, max_full_factor_dim=16)
+
+    idx = torch.randint(0, 17, (4, 5))
+    target = torch.randint(0, 17, (4, 5))
+
+    logits = model(idx)
+    loss = nn.CrossEntropyLoss()(logits.view(-1, logits.size(-1)), target.view(-1))
+
+    optimizer.zero_grad()
+    loss.backward()
+    before = model.emb.weight.detach().clone()
+    optimizer.step()
+
+    assert optimizer.steps == 1
+    assert not torch.allclose(before, model.emb.weight)
+
+    emb_state = optimizer.module_states[model.emb]
+    ln_state = optimizer.module_states[model.ln]
+    assert emb_state["a_factor"] is not None
+    assert emb_state["g_factor"] is not None
+    assert ln_state["a_factor"] is not None
+    assert ln_state["g_factor"] is not None
+
