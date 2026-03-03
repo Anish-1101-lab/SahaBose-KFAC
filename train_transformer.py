@@ -1,6 +1,6 @@
 import argparse
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import torch
 import torch.nn as nn
@@ -214,9 +214,11 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace):
         }
         return optimizer, hyperparams
 
-    if args.optimizer == "saber":
+    if args.optimizer in ["saber", "kfac"]:
         validate_saber_coverage(model)
         lr = 1e-3 if args.lr is None else args.lr
+        enable_bose = args.optimizer == "saber"
+
         optimizer = SaberKFAC(
             model,
             lr=lr,
@@ -225,6 +227,7 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace):
             momentum=args.momentum,
             weight_decay=args.weight_decay,
             warmup_steps=args.warmup_steps,
+            enable_bose=enable_bose,
         )
         hyperparams = {
             "lr": lr,
@@ -233,6 +236,7 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace):
             "update_freq": args.update_freq,
             "momentum": args.momentum,
             "warmup_steps": args.warmup_steps,
+            "enable_bose": enable_bose,
         }
         return optimizer, hyperparams
 
@@ -250,6 +254,10 @@ def run_training(
     model.train()
     step = 0
     start_time = time.time()
+
+    total_loss = 0.0
+    total_correct = 0
+    total_tokens = 0
 
     for epoch in range(1, args.epochs + 1):
         for input_ids, targets in loader:
@@ -270,9 +278,23 @@ def run_training(
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
 
+            with torch.no_grad():
+                preds = logits.argmax(dim=-1)
+                correct = (preds == targets).sum().item()
+                token_count = targets.numel()
+                batch_acc = 100.0 * correct / token_count
+                batch_ppl = torch.exp(loss.detach()).item()
+
+            total_loss += loss.item()
+            total_correct += correct
+            total_tokens += token_count
+
             if step % args.log_interval == 0:
                 elapsed = time.time() - start_time
-                print(f"Step {step:5d} | Loss {loss.item():.4f} | Time {elapsed:.1f}s")
+                print(
+                    f"Step {step:5d} | Loss {loss.item():.4f} | "
+                    f"PPL {batch_ppl:.2f} | Acc {batch_acc:.2f}% | Time {elapsed:.1f}s"
+                )
 
             step += 1
 
@@ -280,8 +302,15 @@ def run_training(
             break
 
     total_time = time.time() - start_time
-    print(f"\nTraining complete. {step} steps in {total_time:.1f}s")
-    return step, total_time
+    avg_loss = total_loss / step if step > 0 else 0.0
+    avg_ppl = torch.exp(torch.tensor(avg_loss)).item() if step > 0 else 0.0
+    avg_acc = 100.0 * total_correct / total_tokens if total_tokens > 0 else 0.0
+
+    print(
+        f"\nTraining complete. {step} steps in {total_time:.1f}s | "
+        f"Avg Loss {avg_loss:.4f} | Avg PPL {avg_ppl:.2f} | Avg Acc {avg_acc:.2f}%"
+    )
+    return step, total_time, avg_loss, avg_ppl, avg_acc
 
 
 def parse_args() -> argparse.Namespace:
@@ -290,8 +319,8 @@ def parse_args() -> argparse.Namespace:
         "--optimizer",
         type=str,
         default="adamw",
-        choices=["adamw", "saber"],
-        help="Optimizer to use (default: adamw)",
+        choices=["adamw", "kfac", "saber"],
+        help="Optimizer to use (default: adamw). kfac = baseline K-FAC (SABER with Bose disabled)",
     )
     parser.add_argument("--epochs", type=int, default=100, help="Number of epochs (default: 100)")
     parser.add_argument("--batch-size", type=int, default=24, help="Batch size (default: 24)")
@@ -314,7 +343,7 @@ def parse_args() -> argparse.Namespace:
         "--lr",
         type=float,
         default=None,
-        help="Learning rate override (default: adamw=3e-4, saber=1e-3)",
+        help="Learning rate override (default: adamw=3e-4, kfac/saber=1e-3)",
     )
     parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay (default: 0.01)")
 
@@ -333,6 +362,26 @@ def parse_args() -> argparse.Namespace:
     )
     return parser.parse_args()
 
+def print_full_config(
+    config: GPTConfig,
+    args: argparse.Namespace,
+    device: torch.device,
+    optimizer_hyperparams: dict,
+) -> None:
+    print("\n=== Full Config ===")
+    print(f"device: {device}")
+
+    print("model:")
+    for key, value in asdict(config).items():
+        print(f"  {key}: {value}")
+
+    print("training:")
+    for key in sorted(vars(args)):
+        print(f"  {key}: {getattr(args, key)}")
+
+    print("optimizer_effective:")
+    for key in sorted(optimizer_hyperparams):
+        print(f"  {key}: {optimizer_hyperparams[key]}")
 
 def main() -> None:
     args = parse_args()
@@ -350,6 +399,7 @@ def main() -> None:
     optimizer, hyperparams = build_optimizer(model, args)
     formatted_hparams = ", ".join(f"{k}={v}" for k, v in hyperparams.items())
     print(f"Optimizer: {args.optimizer} ({formatted_hparams})")
+    print_full_config(config, args, device, hyperparams)
 
     dataset = build_dataset(config, num_tokens=args.num_tokens)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, drop_last=True)
@@ -362,4 +412,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
