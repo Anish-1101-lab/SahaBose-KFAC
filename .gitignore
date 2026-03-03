@@ -19,6 +19,8 @@ data/
 *.pth
 *.ckpt
 
+.claude/
+
 # IDE
 .vscode/
 .idea/

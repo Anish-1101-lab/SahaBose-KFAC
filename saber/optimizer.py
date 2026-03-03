@@ -137,6 +137,8 @@ class SaberKFAC(optim.Optimizer):
             a_cov = KFACUtils.compute_cov(a_raw)
 
             out_dim = g_raw.shape[1] if g_raw.dim() == 2 else None
+            # Review: In my view this should be removed, but the argument against it is that 
+            # for certain cases the matrices computations can get large. 
             if out_dim is not None and out_dim > self.max_full_factor_dim:
                 g_cov = KFACUtils.compute_diag_cov(g_raw)
                 state["g_is_diag"] = True

@@ -153,7 +153,7 @@ def main():
         from saber.shampoo import Shampoo
         optimizer = Shampoo(model.parameters(), lr=0.01, momentum=0.9, update_freq=10)
     elif opt_name == 'SABER-Standard':
-        optimizer = SaberKFAC(model, lr=0.01, update_freq=10)
+        optimizer = SaberKFAC(model, lr=0.001, update_freq=10)
 
     total_time = 0
     for epoch in range(1, args.epochs + 1):
