@@ -322,7 +322,7 @@ def parse_args() -> argparse.Namespace:
         choices=["adamw", "kfac", "saber"],
         help="Optimizer to use (default: adamw). kfac = baseline K-FAC (SABER with Bose disabled)",
     )
-    parser.add_argument("--epochs", type=int, default=100, help="Number of epochs (default: 100)")
+    parser.add_argument("--epochs", type=int, default=1, help="Number of epochs (default: 100)")
     parser.add_argument("--batch-size", type=int, default=24, help="Batch size (default: 24)")
     parser.add_argument("--max-steps", type=int, default=3000, help="Maximum training steps (default: 3000)")
     parser.add_argument("--log-interval", type=int, default=50, help="Logging interval in steps (default: 50)")
