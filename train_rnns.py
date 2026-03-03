@@ -45,29 +45,25 @@ def generate_copy_memory_batch(batch_size, T, n_classes=8, device='cpu'):
 
 # --- Model ---
 
-class SimpleRNN(nn.Module):
+class StackedRNN(nn.Module):
     """
-    Vanilla Elman RNN built from explicit nn.Linear modules.
-    This ensures KFAC hooks attach to all recurrent weight matrices.
+    Stacked RNN using PyTorch's built-in nn.RNN with multiple layers.
     """
-    def __init__(self, vocab_size, embed_size, hidden_size, output_size):
+    def __init__(self, vocab_size, embed_size, hidden_size, output_size, num_layers=4):
         super().__init__()
-        self.hidden_size = hidden_size
         self.embedding = nn.Embedding(vocab_size, embed_size)
-        self.input_linear = nn.Linear(embed_size, hidden_size)
-        self.hidden_linear = nn.Linear(hidden_size, hidden_size, bias=False)
+        self.rnn = nn.RNN(
+            embed_size, hidden_size,
+            num_layers=num_layers,
+            batch_first=True,
+            nonlinearity='tanh',
+        )
         self.output_linear = nn.Linear(hidden_size, output_size)
 
     def forward(self, x):
-        # x: (B, T) integer tokens
-        B, T = x.shape
-        emb = self.embedding(x)  # (B, T, embed_size)
-        h = torch.zeros(B, self.hidden_size, device=x.device)
-        outputs = []
-        for t in range(T):
-            h = torch.tanh(self.input_linear(emb[:, t, :]) + self.hidden_linear(h))
-            outputs.append(self.output_linear(h))
-        return torch.stack(outputs, dim=1)  # (B, T, output_size)
+        emb = self.embedding(x)         # (B, T, embed_size)
+        out, _ = self.rnn(emb)          # (B, T, hidden_size)
+        return self.output_linear(out)  # (B, T, output_size)
 
 
 # --- Training / Evaluation ---
@@ -277,6 +273,8 @@ def main():
                         help='RNN hidden size (default: 128)')
     parser.add_argument('--embed-size', type=int, default=16,
                         help='Token embedding size (default: 16)')
+    parser.add_argument('--num-layers', type=int, default=4,
+                        help='Number of stacked RNN layers (default: 4)')
     parser.add_argument('--steps-per-epoch', type=int, default=100,
                         help='Batches per epoch (default: 100)')
     # Loss landscape args
@@ -302,7 +300,7 @@ def main():
         print('\n=== Loss Landscape Mode: training all optimizers ===')
 
         # Shared random directions (same for all models — fair comparison)
-        ref_model = SimpleRNN(vocab_size, args.embed_size, args.hidden_size, output_size).to(device)
+        ref_model = StackedRNN(vocab_size, args.embed_size, args.hidden_size, output_size, args.num_layers).to(device)
         d1 = [d.to(device) for d in create_random_direction(ref_model)]
         d2 = [d.to(device) for d in create_random_direction(ref_model)]
         del ref_model
@@ -313,7 +311,7 @@ def main():
             print(f'  Training: {opt_name}')
             print(f'{"═" * 55}')
 
-            model = SimpleRNN(vocab_size, args.embed_size, args.hidden_size, output_size).to(device)
+            model = StackedRNN(vocab_size, args.embed_size, args.hidden_size, output_size, args.num_layers).to(device)
             optimizer = _build_optimizer(opt_name, model)
 
             for epoch in range(1, args.epochs + 1):
@@ -342,11 +340,12 @@ def main():
     opt_name = args.optimizer
     print(f'\n=== Training with {opt_name} (T={args.T}) ===')
 
-    model = SimpleRNN(
+    model = StackedRNN(
         vocab_size=vocab_size,
         embed_size=args.embed_size,
         hidden_size=args.hidden_size,
-        output_size=output_size
+        output_size=output_size,
+        num_layers=args.num_layers,
     ).to(device)
 
     optimizer = _build_optimizer(opt_name, model)

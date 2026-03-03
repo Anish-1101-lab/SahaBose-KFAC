@@ -17,6 +17,8 @@ class KFACUtils:
             return "layernorm"
         if isinstance(layer, nn.Embedding):
             return "embedding"
+        if isinstance(layer, nn.RNN):
+            return "rnn"
         return None
 
     @staticmethod
@@ -105,6 +107,19 @@ class KFACUtils:
             total = counts.sum().clamp(min=1.0)
             freq = counts / total
             return freq, g_flat
+
+        if layer_type == "rnn":
+            # input is (input_tensor, h_0); grad_output is (grad_output, grad_h_n)
+            a = input[0] if isinstance(input, tuple) else input
+            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
+
+            # Flatten batch and time dimensions: (B, T, D) -> (B*T, D)
+            if a.dim() == 3:
+                a = a.reshape(-1, a.shape[-1])
+            if g.dim() == 3:
+                g = g.reshape(-1, g.shape[-1])
+
+            return a, g
 
         return None, None
 

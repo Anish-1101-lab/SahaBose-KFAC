@@ -308,6 +308,24 @@ class SaberKFAC(optim.Optimizer):
                 self._apply_update_once(module.weight, precon_grad, group, updated_params)
                 continue
 
+            if layer_type == "rnn":
+                # Apply KFAC to weight_ih_l0 only — A factor is (embed_size, embed_size)
+                # and G factor is (hidden_size, hidden_size), which match weight_ih_l0's dims.
+                # All other RNN params (weight_hh, higher-layer weight_ih, biases) fall to
+                # the SGD safety fallback at the bottom of step().
+                w_ih = getattr(module, "weight_ih_l0", None)
+                if w_ih is not None and w_ih.grad is not None:
+                    precon_grad = w_ih.grad
+                    try:
+                        if inv_g is not None:
+                            precon_grad = self._left_precondition(precon_grad, inv_g, g_is_diag)
+                        if inv_a is not None:
+                            precon_grad = self._right_precondition(precon_grad, inv_a, a_is_diag)
+                    except RuntimeError:
+                        precon_grad = w_ih.grad
+                    self._apply_update_once(w_ih, precon_grad, group, updated_params)
+                continue
+
             if layer_type == "layernorm":
                 if getattr(module, "weight", None) is None or module.weight.grad is None:
                     continue
