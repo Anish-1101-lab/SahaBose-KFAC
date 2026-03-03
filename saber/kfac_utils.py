@@ -19,6 +19,8 @@ class KFACUtils:
             return "embedding"
         if isinstance(layer, nn.RNN):
             return "rnn"
+        if isinstance(layer, nn.MultiheadAttention):
+            return "mha"
         return None
 
     @staticmethod
@@ -114,6 +116,20 @@ class KFACUtils:
             g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
 
             # Flatten batch and time dimensions: (B, T, D) -> (B*T, D)
+            if a.dim() == 3:
+                a = a.reshape(-1, a.shape[-1])
+            if g.dim() == 3:
+                g = g.reshape(-1, g.shape[-1])
+
+            return a, g
+
+        if layer_type == "mha":
+            # input tuple: (query, key, value, ...); for self-attention query == key == value == x
+            # grad_output tuple: (grad_attn_out, ...)
+            a = input[0] if isinstance(input, tuple) else input
+            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
+
+            # Flatten batch and time: (B, T, embed_dim) -> (B*T, embed_dim)
             if a.dim() == 3:
                 a = a.reshape(-1, a.shape[-1])
             if g.dim() == 3:

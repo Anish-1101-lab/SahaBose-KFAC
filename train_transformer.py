@@ -21,40 +21,6 @@ class GPTConfig:
     dropout: float = 0.1
 
 
-class CausalSelfAttention(nn.Module):
-    def __init__(self, config: GPTConfig):
-        super().__init__()
-        self.n_heads = config.n_heads
-        self.head_dim = config.d_model // config.n_heads
-        self.qkv_proj = nn.Linear(config.d_model, 3 * config.d_model, bias=False)
-        self.out_proj = nn.Linear(config.d_model, config.d_model, bias=False)
-        self.attn_drop = nn.Dropout(config.dropout)
-        self.resid_drop = nn.Dropout(config.dropout)
-        self.register_buffer(
-            "mask",
-            torch.tril(torch.ones(config.max_seq_len, config.max_seq_len)).view(
-                1, 1, config.max_seq_len, config.max_seq_len
-            ),
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        batch_size, seq_len, channels = x.size()
-        qkv = self.qkv_proj(x)
-        q, k, v = qkv.split(channels, dim=-1)
-
-        q = q.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        k = k.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        v = v.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-
-        attn = (q @ k.transpose(-2, -1)) * (self.head_dim ** -0.5)
-        attn = attn.masked_fill(self.mask[:, :, :seq_len, :seq_len] == 0, float("-inf"))
-        attn = F.softmax(attn, dim=-1)
-        attn = self.attn_drop(attn)
-
-        out = (attn @ v).transpose(1, 2).contiguous().view(batch_size, seq_len, channels)
-        return self.resid_drop(self.out_proj(out))
-
-
 class FeedForward(nn.Module):
     def __init__(self, config: GPTConfig):
         super().__init__()
@@ -70,12 +36,27 @@ class TransformerBlock(nn.Module):
     def __init__(self, config: GPTConfig):
         super().__init__()
         self.ln1 = nn.LayerNorm(config.d_model)
-        self.attn = CausalSelfAttention(config)
+        self.attn = nn.MultiheadAttention(
+            config.d_model, config.n_heads,
+            dropout=config.dropout, bias=False, batch_first=True,
+        )
+        self.resid_drop = nn.Dropout(config.dropout)
         self.ln2 = nn.LayerNorm(config.d_model)
         self.ff = FeedForward(config)
+        self.register_buffer(
+            "causal_mask",
+            torch.triu(torch.ones(config.max_seq_len, config.max_seq_len, dtype=torch.bool), diagonal=1),
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.attn(self.ln1(x))
+        T = x.size(1)
+        ln1_out = self.ln1(x)
+        attn_out, _ = self.attn(
+            ln1_out, ln1_out, ln1_out,
+            attn_mask=self.causal_mask[:T, :T],
+            need_weights=False,
+        )
+        x = x + self.resid_drop(attn_out)
         x = x + self.ff(self.ln2(x))
         return x
 
@@ -107,6 +88,9 @@ class GPT(nn.Module):
             elif isinstance(module, nn.LayerNorm):
                 nn.init.ones_(module.weight)
                 nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.MultiheadAttention):
+                nn.init.normal_(module.in_proj_weight, mean=0.0, std=0.02)
+                nn.init.normal_(module.out_proj.weight, mean=0.0, std=0.02)
 
     def forward(self, idx: torch.Tensor) -> torch.Tensor:
         _, seq_len = idx.size()
@@ -181,6 +165,11 @@ def validate_saber_coverage(model: nn.Module) -> None:
                 supported_param_ids.add(id(module.weight))
             if getattr(module, "bias", None) is not None and module.bias.requires_grad:
                 supported_param_ids.add(id(module.bias))
+        if isinstance(module, nn.MultiheadAttention):
+            if getattr(module, "in_proj_weight", None) is not None and module.in_proj_weight.requires_grad:
+                supported_param_ids.add(id(module.in_proj_weight))
+            if getattr(module, "in_proj_bias", None) is not None and module.in_proj_bias.requires_grad:
+                supported_param_ids.add(id(module.in_proj_bias))
 
     uncovered = [
         name
@@ -195,7 +184,7 @@ def validate_saber_coverage(model: nn.Module) -> None:
         if remaining > 0:
             preview = f"{preview}, ... (+{remaining} more)"
         raise ValueError(
-            "SABER currently supports parameters in Linear/Conv2d/LayerNorm/Embedding modules for this implementation. "
+            "SABER currently supports parameters in Linear/Conv2d/LayerNorm/Embedding/MultiheadAttention modules. "
             f"Found {len(uncovered)} unsupported trainable parameters: {preview}"
         )
 

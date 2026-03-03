@@ -195,8 +195,8 @@ def compute_loss_surface(net, origin, d1, d2, device, T,
 OPTIMIZER_COLORS = {
     'SGD': '#E74C3C',
     'Adam': '#3498DB',
-    'Shampoo': '#F39C12',
-    'SABER-Standard': '#2ECC71',
+    'KFAC': '#F39C12',
+    'SABER-KFAC': '#2ECC71',
 }
 
 
@@ -235,7 +235,7 @@ def plot_landscapes(surfaces, T, grid_range=1.0, out_file='rnn_loss_landscape.pn
     for ax in list(axes.flat)[n:]:
         ax.set_visible(False)
 
-    fig.suptitle(f'Loss Landscape (Goldstein et al.): SimpleRNN / Copy Memory (T={T})',
+    fig.suptitle(f'Loss Landscape (Goldstein et al.): StackedRNN / Copy Memory (T={T})',
                  fontsize=16, fontweight='bold', y=0.98)
     fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.95))
     fig.savefig(out_file, dpi=200, bbox_inches='tight', facecolor='white')
@@ -250,19 +250,18 @@ def _build_optimizer(opt_name, model):
         return optim.SGD(model.parameters(), lr=0.1, momentum=0.9)
     elif opt_name == 'Adam':
         return optim.Adam(model.parameters(), lr=0.001)
-    elif opt_name == 'Shampoo':
-        from saber.shampoo import Shampoo
-        return Shampoo(model.parameters(), lr=0.01, momentum=0.9, update_freq=10)
-    elif opt_name == 'SABER-Standard':
-        return SaberKFAC(model, lr=0.01, update_freq=10)
+    elif opt_name == 'SABER-KFAC':
+        return SaberKFAC(model, lr=0.001, update_freq=30)
+    elif opt_name == 'KFAC':
+        return SaberKFAC(model, lr=0.001, update_freq=30, enable_bose=False)
     raise ValueError(f'Unknown optimizer: {opt_name}')
 
 
 def main():
     parser = argparse.ArgumentParser(description='Copy Memory RNN Training')
-    parser.add_argument('--optimizer', type=str, default='SABER-Standard',
-                        choices=['SGD', 'Adam', 'Shampoo', 'SABER-Standard'],
-                        help='Optimizer to use (default: SABER-Standard)')
+    parser.add_argument('--optimizer', type=str, default='SABER-KFAC',
+                        choices=['SGD', 'Adam', 'KFAC', 'SABER-KFAC'],
+                        help='Optimizer to use (default: SABER-KFAC). KFAC = SaberKFAC without Bose condensation')
     parser.add_argument('--epochs', type=int, default=5,
                         help='Number of training epochs (default: 5)')
     parser.add_argument('--batch-size', type=int, default=64,
@@ -306,7 +305,7 @@ def main():
         del ref_model
 
         surfaces = {}
-        for opt_name in ['SGD', 'Adam', 'Shampoo', 'SABER-Standard']:
+        for opt_name in ['SGD', 'Adam', 'KFAC', 'SABER-KFAC']:
             print(f'\n{"═" * 55}')
             print(f'  Training: {opt_name}')
             print(f'{"═" * 55}')

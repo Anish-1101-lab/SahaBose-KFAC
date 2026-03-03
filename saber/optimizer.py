@@ -308,6 +308,29 @@ class SaberKFAC(optim.Optimizer):
                 self._apply_update_once(module.weight, precon_grad, group, updated_params)
                 continue
 
+            if layer_type == "mha":
+                # in_proj_weight shape: (3*embed_dim, embed_dim) — fused Q, K, V.
+                # A and G factors are both (embed_dim, embed_dim), so apply KFAC to
+                # each Q/K/V block independently (block-diagonal approximation).
+                # out_proj is an nn.Linear sub-module handled by the linear case.
+                w = getattr(module, "in_proj_weight", None)
+                if w is not None and w.grad is not None:
+                    embed_dim = w.shape[0] // 3
+                    blocks = w.grad.chunk(3, dim=0)  # Q, K, V each (embed_dim, embed_dim)
+                    precon_blocks = []
+                    for block in blocks:
+                        precon = block
+                        try:
+                            if inv_g is not None:
+                                precon = self._left_precondition(precon, inv_g, g_is_diag)
+                            if inv_a is not None:
+                                precon = self._right_precondition(precon, inv_a, a_is_diag)
+                        except RuntimeError:
+                            precon = block
+                        precon_blocks.append(precon)
+                    self._apply_update_once(w, torch.cat(precon_blocks, dim=0), group, updated_params)
+                continue
+
             if layer_type == "rnn":
                 # Apply KFAC to weight_ih_l0 only — A factor is (embed_size, embed_size)
                 # and G factor is (hidden_size, hidden_size), which match weight_ih_l0's dims.
