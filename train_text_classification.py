@@ -32,8 +32,8 @@ class TextClassifier(nn.Module):
 
 
 class SST2Dataset(Dataset):
-    def __init__(self, hf_dataset, tokenizer, max_length=128):
-        self.data = hf_dataset
+    def __init__(self, hf_dataset, tokenizer, max_length=128, max_samples=None):
+        self.data = hf_dataset if max_samples is None else hf_dataset.select(range(min(max_samples, len(hf_dataset))))
         self.tokenizer = tokenizer
         self.max_length = max_length
 
@@ -85,8 +85,9 @@ def train():
     model.to(device)
 
     raw = load_dataset("glue", "sst2")
-    train_ds = SST2Dataset(raw["train"], model.tokenizer)
-    val_ds = SST2Dataset(raw["validation"], model.tokenizer)
+    max_samples = 100  # set to e.g. 1000 to cap dataset size for quick runs
+    train_ds = SST2Dataset(raw["train"], model.tokenizer, max_samples=max_samples)
+    val_ds = SST2Dataset(raw["validation"], model.tokenizer, max_samples=max_samples)
 
     train_loader = DataLoader(train_ds, batch_size=16, shuffle=True, drop_last=True)
     val_loader = DataLoader(val_ds, batch_size=32, shuffle=False)
