@@ -37,6 +37,10 @@ def apply_lora(model: "TextClassifier", rank: int, alpha: float) -> None:
     )
     model.encoder = get_peft_model(model.encoder, lora_cfg)
 
+    # Required so frozen base weights still pass gradients through checkpoints
+    model.encoder.enable_input_require_grads()
+    model.encoder.gradient_checkpointing_enable()
+
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
     print(f"LoRA applied (rank={rank}, alpha={alpha}) | "
@@ -237,6 +241,7 @@ def run_training(
     device: torch.device,
 ) -> dict:
     model.train()
+    optimizer.zero_grad()
     start_time = time.time()
 
     train_losses = []
@@ -249,21 +254,28 @@ def run_training(
     running_correct = 0
     running_total = 0
 
+    amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(args.mixed_precision)
+    use_amp = amp_dtype is not None and device.type == "cuda"
+
     for epoch in range(1, args.epochs + 1):
         epoch_start = time.time()
 
-        for batch in train_loader:
+        for accum_step, batch in enumerate(train_loader):
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
             labels = batch["label"].to(device)
 
-            optimizer.zero_grad()
-            logits = model(input_ids, attention_mask)
-            loss = F.cross_entropy(logits, labels)
-            loss.backward()
-            optimizer.step()
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                logits = model(input_ids, attention_mask)
+                loss = F.cross_entropy(logits, labels) / args.grad_accum
 
-            running_loss += loss.item()
+            loss.backward()
+
+            if (accum_step + 1) % args.grad_accum == 0:
+                optimizer.step()
+                optimizer.zero_grad()
+
+            running_loss += loss.item() * args.grad_accum  # unscale for logging
             running_correct += (logits.argmax(dim=-1) == labels).sum().item()
             running_total += labels.size(0)
             global_step += 1
@@ -272,10 +284,10 @@ def run_training(
                 elapsed = time.time() - start_time
                 acc = 100.0 * running_correct / running_total
                 print(
-                    f"Epoch {epoch} | Step {global_step:5d} | Loss {loss.item():.4f} | "
+                    f"Epoch {epoch} | Step {global_step:5d} | Loss {loss.item() * args.grad_accum:.4f} | "
                     f"Acc {acc:.2f}% | Time {elapsed:.1f}s"
                 )
-                train_losses.append(loss.item())
+                train_losses.append(loss.item() * args.grad_accum)
                 step_times.append(elapsed)
                 running_loss = 0.0
                 running_correct = 0
@@ -367,7 +379,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--optimizer",
         type=str,
-        default="adamw",
+        default="saber",
         choices=["adamw", "kfac", "saber", "all"],
         help="Optimizer to use. 'all' runs adamw, kfac, and saber sequentially (default: adamw)",
     )
@@ -384,13 +396,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-samples",
         type=int,
-        default=None,
+        default=10000,
         help="Cap dataset size for quick runs (default: None = full dataset)",
     )
     parser.add_argument(
         "--lr",
         type=float,
-        default=None,
+        default=1e-5,
         help="Learning rate override (default: adamw=3e-4, kfac/saber=1e-3)",
     )
     parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay (default: 0.01)")
@@ -400,6 +412,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--warmup-steps", type=int, default=200, help="SABER/KFAC warmup steps (default: 200)")
     parser.add_argument("--lora-rank", type=int, default=64, help="LoRA rank for Q and V projections (default: 64)")
     parser.add_argument("--lora-alpha", type=float, default=128.0, help="LoRA alpha scaling (default: 128)")
+    parser.add_argument("--grad-accum", type=int, default=1, help="Gradient accumulation steps (default: 1)")
+    parser.add_argument(
+        "--mixed-precision",
+        type=str,
+        default="bf16",
+        choices=["none", "bf16", "fp16"],
+        help="Mixed precision mode (default: bf16)",
+    )
     parser.add_argument("--seed", type=int, default=1, help="Random seed (default: 1)")
     parser.add_argument(
         "--device",
