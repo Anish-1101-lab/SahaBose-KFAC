@@ -20,6 +20,7 @@ data/
 *.ckpt
 
 .claude/
+src/
 
 # IDE
 .vscode/
