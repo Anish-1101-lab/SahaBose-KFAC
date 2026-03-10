@@ -1,6 +1,5 @@
 import argparse
 import copy
-import math
 import time
 
 import matplotlib.pyplot as plt
@@ -8,6 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from datasets import load_dataset
+from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset
 from transformers import BertModel, BertTokenizer, RobertaModel, RobertaTokenizer
 
@@ -25,41 +25,17 @@ OPTIMIZER_COLORS = {
 # 1.  LORA
 # ════════════════════════════════════════════════════════════════════════════
 
-class LoRALinear(nn.Module):
-    """Drop-in replacement for nn.Linear with low-rank adaptation (LoRA)."""
-
-    def __init__(self, linear: nn.Linear, rank: int, alpha: float):
-        super().__init__()
-        self.linear = linear
-        # Freeze the pretrained weight
-        self.linear.weight.requires_grad_(False)
-        if self.linear.bias is not None:
-            self.linear.bias.requires_grad_(False)
-
-        in_f, out_f = linear.in_features, linear.out_features
-        self.lora_A = nn.Linear(in_f, rank, bias=False)
-        self.lora_B = nn.Linear(rank, out_f, bias=False)
-        self.scaling = alpha / rank
-
-        # Standard LoRA init: A ~ kaiming, B = 0 (so delta-W starts at 0)
-        nn.init.kaiming_uniform_(self.lora_A.weight, a=math.sqrt(5))
-        nn.init.zeros_(self.lora_B.weight)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.linear(x) + self.lora_B(self.lora_A(x)) * self.scaling
-
-
 def apply_lora(model: "TextClassifier", rank: int, alpha: float) -> None:
-    """Freeze the encoder and inject LoRA into every attention Q and V projection."""
-    # Freeze all encoder parameters
-    for param in model.encoder.parameters():
-        param.requires_grad_(False)
-
-    # Patch Q and V in every transformer layer (same attribute path for BERT & RoBERTa)
-    for layer in model.encoder.encoder.layer:
-        self_attn = layer.attention.self
-        self_attn.query = LoRALinear(self_attn.query, rank, alpha)
-        self_attn.value = LoRALinear(self_attn.value, rank, alpha)
+    """Wrap the encoder with peft LoRA adapters on Q and V projections."""
+    lora_cfg = LoraConfig(
+        task_type=TaskType.FEATURE_EXTRACTION,
+        r=rank,
+        lora_alpha=alpha,
+        lora_dropout=0.0,
+        target_modules=["query", "value"],
+        bias="none",
+    )
+    model.encoder = get_peft_model(model.encoder, lora_cfg)
 
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
