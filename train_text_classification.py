@@ -1,5 +1,6 @@
 import argparse
 import copy
+import math
 import time
 
 import matplotlib.pyplot as plt
@@ -21,7 +22,53 @@ OPTIMIZER_COLORS = {
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# 1.  MODEL & DATASET
+# 1.  LORA
+# ════════════════════════════════════════════════════════════════════════════
+
+class LoRALinear(nn.Module):
+    """Drop-in replacement for nn.Linear with low-rank adaptation (LoRA)."""
+
+    def __init__(self, linear: nn.Linear, rank: int, alpha: float):
+        super().__init__()
+        self.linear = linear
+        # Freeze the pretrained weight
+        self.linear.weight.requires_grad_(False)
+        if self.linear.bias is not None:
+            self.linear.bias.requires_grad_(False)
+
+        in_f, out_f = linear.in_features, linear.out_features
+        self.lora_A = nn.Linear(in_f, rank, bias=False)
+        self.lora_B = nn.Linear(rank, out_f, bias=False)
+        self.scaling = alpha / rank
+
+        # Standard LoRA init: A ~ kaiming, B = 0 (so delta-W starts at 0)
+        nn.init.kaiming_uniform_(self.lora_A.weight, a=math.sqrt(5))
+        nn.init.zeros_(self.lora_B.weight)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x) + self.lora_B(self.lora_A(x)) * self.scaling
+
+
+def apply_lora(model: "TextClassifier", rank: int, alpha: float) -> None:
+    """Freeze the encoder and inject LoRA into every attention Q and V projection."""
+    # Freeze all encoder parameters
+    for param in model.encoder.parameters():
+        param.requires_grad_(False)
+
+    # Patch Q and V in every transformer layer (same attribute path for BERT & RoBERTa)
+    for layer in model.encoder.encoder.layer:
+        self_attn = layer.attention.self
+        self_attn.query = LoRALinear(self_attn.query, rank, alpha)
+        self_attn.value = LoRALinear(self_attn.value, rank, alpha)
+
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total = sum(p.numel() for p in model.parameters())
+    print(f"LoRA applied (rank={rank}, alpha={alpha}) | "
+          f"Trainable params: {trainable:,} / {total:,} ({100*trainable/total:.2f}%)")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 2.  MODEL & DATASET
 # ════════════════════════════════════════════════════════════════════════════
 
 class TextClassifier(nn.Module):
@@ -57,7 +104,7 @@ class SST2Dataset(Dataset):
     def __getitem__(self, idx):
         item = self.data[idx]
         encoding = self.tokenizer(
-            item["sentence"],
+            str(item["sentence"]),
             max_length=self.max_length,
             padding="max_length",
             truncation=True,
@@ -138,7 +185,7 @@ def print_full_config(args: argparse.Namespace, device: torch.device, optimizer_
 # 3.  BUILD OPTIMIZER
 # ════════════════════════════════════════════════════════════════════════════
 
-def build_optimizer(model: nn.Module, args: argparse.Namespace, optimizer_name: str = None):
+def build_optimizer(model: nn.Module, args: argparse.Namespace, optimizer_name: str | None = None):
     name = optimizer_name if optimizer_name is not None else args.optimizer
 
     if name == "adamw":
@@ -329,7 +376,7 @@ def plot_results(results: dict, save_path: str) -> None:
         "Text Classification: Optimizer Comparison (SST-2)",
         fontsize=14, fontweight="bold",
     )
-    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(save_path, dpi=200, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     print(f"\nPlot saved → {save_path}")
@@ -375,6 +422,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--update-freq", type=int, default=10, help="SABER/KFAC inverse update frequency (default: 10)")
     parser.add_argument("--momentum", type=float, default=0.9, help="SABER/KFAC momentum (default: 0.9)")
     parser.add_argument("--warmup-steps", type=int, default=200, help="SABER/KFAC warmup steps (default: 200)")
+    parser.add_argument("--lora-rank", type=int, default=64, help="LoRA rank for Q and V projections (default: 64)")
+    parser.add_argument("--lora-alpha", type=float, default=128.0, help="LoRA alpha scaling (default: 128)")
     parser.add_argument("--seed", type=int, default=1, help="Random seed (default: 1)")
     parser.add_argument(
         "--device",
@@ -406,9 +455,10 @@ def main() -> None:
     # Load dataset once
     raw = load_dataset("glue", "sst2")
 
-    # Build base model (will be deepcopied per optimizer)
+    # Build base model with LoRA applied (will be deepcopied per optimizer)
     print(f"Loading model: {args.model_name}")
     base_model = TextClassifier(args.model_name, num_classes=2).to(device)
+    apply_lora(base_model, rank=args.lora_rank, alpha=args.lora_alpha)
 
     train_ds = SST2Dataset(raw["train"], base_model.tokenizer, max_samples=args.max_samples)
     val_ds = SST2Dataset(raw["validation"], base_model.tokenizer, max_samples=args.max_samples)
