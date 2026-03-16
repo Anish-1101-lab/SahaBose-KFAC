@@ -1,0 +1,71 @@
+{
+  "optimizer_class": "SaberKFAC",
+  "iterations": 4,
+  "avg_iteration_ms": 2349.2656500000066,
+  "avg_step_ms": 2304.7110499999803,
+  "method_breakdown": [
+    {
+      "method": "step",
+      "calls": 4,
+      "total_s": 9.218844199999921,
+      "avg_ms": 2304.7110499999803,
+      "percent_of_measured": 55.265091232253596
+    },
+    {
+      "method": "_invert_factor",
+      "calls": 16,
+      "total_s": 7.1769391999999925,
+      "avg_ms": 448.55869999999953,
+      "percent_of_measured": 43.02428710709094
+    },
+    {
+      "method": "_update_factors",
+      "calls": 8,
+      "total_s": 0.16173650000007456,
+      "avg_ms": 20.21706250000932,
+      "percent_of_measured": 0.9695773389997827
+    },
+    {
+      "method": "_apply_momentum_update",
+      "calls": 32,
+      "total_s": 0.12361459999999624,
+      "avg_ms": 3.8629562499998826,
+      "percent_of_measured": 0.7410443216556785
+    }
+  ],
+  "layer_breakdown": [
+    {
+      "layer_type": "linear",
+      "update_factors_calls": 8,
+      "update_factors_total_s": 0.16173650000007456,
+      "invert_factor_calls": 0,
+      "invert_factor_total_s": 0.0
+    }
+  ],
+  "factor_breakdown": [
+    {
+      "factor_bucket": "full_n=2048",
+      "calls": 6,
+      "total_s": 3.5954567999998517,
+      "avg_ms": 599.2427999999753
+    },
+    {
+      "factor_bucket": "full_n=2049",
+      "calls": 6,
+      "total_s": 3.2589437000001453,
+      "avg_ms": 543.1572833333576
+    },
+    {
+      "factor_bucket": "full_n=1025",
+      "calls": 2,
+      "total_s": 0.1848158999999896,
+      "avg_ms": 92.4079499999948
+    },
+    {
+      "factor_bucket": "full_n=1000",
+      "calls": 2,
+      "total_s": 0.13772280000000592,
+      "avg_ms": 68.86140000000296
+    }
+  ]
+}

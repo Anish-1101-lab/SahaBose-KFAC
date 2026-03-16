@@ -1,0 +1,45 @@
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                                   Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg       CPU Mem  Self CPU Mem    # of Calls  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                     aten::_linalg_eigh        55.42%        2.520s        57.31%        2.606s     325.782ms     103.92 MB    -104.42 MB             8  
+                                               aten::mm        36.92%        1.679s        36.92%        1.679s      31.095ms     598.97 MB     598.97 MB            54  
+                                            aten::copy_         1.84%      83.712ms         1.84%      83.712ms     543.586us           0 B           0 B           154  
+                            saber_apply_momentum_update         0.90%      40.991ms         1.81%      82.161ms       5.135ms          96 B          96 B            16  
+                                              aten::div         0.78%      35.518ms         0.80%      36.212ms       1.132ms     199.60 MB     199.60 MB            32  
+                                              aten::mul         0.74%      33.868ms         0.76%      34.434ms       1.043ms     207.85 MB     207.85 MB            33  
+                                             aten::add_         0.67%      30.656ms         0.67%      30.656ms     957.984us           0 B           0 B            32  
+                                              aten::add         0.50%      22.781ms         0.52%      23.422ms     410.904us     104.09 MB     104.09 MB            57  
+                                              aten::cat         0.37%      16.897ms         0.38%      17.470ms       1.456ms      95.90 MB      95.90 MB            12  
+                                            aten::addmm         0.37%      16.802ms         0.37%      17.023ms       2.128ms     446.50 KB     446.50 KB             8  
+                                            aten::fill_         0.25%      11.583ms         0.25%      11.583ms     251.813us           0 B           0 B            46  
+                                             aten::mul_         0.22%       9.840ms         0.23%      10.514ms     657.150us           0 B         -64 B            16  
+                          Optimizer.step#SaberKFAC.step         0.18%       8.292ms        98.53%        4.481s        2.240s     431.40 MB    -303.05 MB             2  
+                                          ProfilerStep*         0.14%       6.406ms       100.00%        4.548s        2.274s     480.11 MB     -63.32 KB             2  
+                                    saber_invert_factor         0.14%       6.244ms        75.83%        3.449s     431.098ms     248.08 MB    -168.12 MB             8  
+                                   saber_update_factors         0.09%       4.070ms         2.31%     104.855ms      26.214ms     103.65 MB    -415.91 MB             4  
+                                            aten::empty         0.06%       2.669ms         0.06%       2.669ms      74.133us     312.27 MB     312.27 MB            36  
+                                         aten::_to_copy         0.03%       1.337ms         0.05%       2.396ms      19.641us         464 B           0 B           122  
+                Optimizer.zero_grad#SaberKFAC.zero_grad         0.03%       1.201ms         0.03%       1.201ms     600.300us     -47.84 MB     -47.84 MB             2  
+                                              aten::sum         0.02%       1.088ms         0.03%       1.199ms      37.466us      55.91 KB      55.91 KB            32  
+                                    aten::gelu_backward         0.02%     906.200us         0.02%     906.200us     151.033us     384.00 KB     384.00 KB             6  
+                                             aten::gelu         0.02%     805.900us         0.02%     805.900us     134.317us     384.00 KB     384.00 KB             6  
+                                                aten::t         0.02%     748.400us         0.04%       1.611ms      29.833us           0 B           0 B            54  
+                                            aten::slice         0.02%     725.500us         0.02%     839.600us      29.986us           0 B           0 B            28  
+                                        aten::transpose         0.01%     667.500us         0.02%     862.600us      15.974us           0 B           0 B            54  
+                                           aten::matmul         0.01%     578.000us        36.19%        1.646s      41.149ms     502.97 MB           0 B            40  
+    autograd::engine::evaluate_function: AddmmBackward0         0.01%     566.200us         0.78%      35.543ms       4.443ms      96.05 MB           0 B             8  
+                                               aten::to         0.01%     502.700us         0.06%       2.899ms      20.415us         464 B           0 B           142  
+                                            aten::randn         0.01%     486.200us         0.02%     833.800us     416.900us      64.00 KB           0 B             2  
+                                              aten::pow         0.01%     466.000us         0.01%     477.100us      59.637us      55.92 KB      55.92 KB             8  
+                                       aten::as_strided         0.01%     463.300us         0.01%     463.300us       3.008us           0 B           0 B           154  
+                                   BackwardHookFunction         0.01%     450.200us         0.01%     671.200us      47.943us           0 B           0 B            14  
+autograd::engine::evaluate_function: BackwardHookFun...         0.01%     441.900us         0.01%     676.400us      48.314us           0 B           0 B            14  
+                                    aten::empty_strided         0.01%     412.200us         0.01%     412.200us       3.220us         600 B         600 B           128  
+                                         AddmmBackward0         0.01%     393.400us         0.76%      34.569ms       4.321ms      96.00 MB           0 B             8  
+                               aten::cross_entropy_loss         0.01%     305.900us         0.01%     647.300us     323.650us      62.52 KB           0 B             2  
+                                           aten::linear         0.01%     290.600us         0.39%      17.900ms       2.238ms     446.50 KB           0 B             8  
+                                       aten::diag_embed         0.01%     276.900us         0.28%      12.520ms       1.565ms     103.87 MB           0 B             8  
+                                      aten::linalg_eigh         0.01%     273.300us        57.31%        2.607s     325.816ms     103.92 MB           0 B             8  
+                                           aten::select         0.01%     272.000us         0.01%     294.700us      12.279us           0 B           0 B            24  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+Self CPU time total: 4.548s

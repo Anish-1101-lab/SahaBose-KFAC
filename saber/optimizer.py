@@ -23,6 +23,12 @@ class SaberKFAC(optim.Optimizer):
         weight_decay=0,
         enable_bose=True,
         max_full_factor_dim=2048,
+        enable_diagnostics=False,
+        diagnostics_interval=None,
+        diagnostics_print=False,
+        max_diagnostics_history=1000,
+        capture_spectral_gains=False,
+        max_captured_spectral_gains=5,
     ):
         """
         SABER-KFAC optimizer with scalable approximations for large layers.
@@ -41,6 +47,12 @@ class SaberKFAC(optim.Optimizer):
             weight_decay: L2 regularization.
             enable_bose: Whether to apply Bose curvature condensation.
             max_full_factor_dim: Dimension threshold beyond which diagonal factor approximation is used.
+            enable_diagnostics: Enables spectral diagnostics collection in inversion path.
+            diagnostics_interval: Step interval for diagnostics; defaults to update_freq * 10.
+            diagnostics_print: Prints diagnostics when collected.
+            max_diagnostics_history: Max number of diagnostics snapshots kept in memory.
+            capture_spectral_gains: Captures sampled spectral gains for offline analysis.
+            max_captured_spectral_gains: Maximum number of sampled spectral gain tensors to store.
         """
         defaults = dict(
             lr=lr,
@@ -59,10 +71,28 @@ class SaberKFAC(optim.Optimizer):
         self.steps = 0
         self.scheduler = SahaScheduler(alpha_min, alpha_max, warmup_steps)
 
+        self.enable_diagnostics = enable_diagnostics
+        self.diagnostics_interval = (
+            diagnostics_interval if diagnostics_interval is not None else self.update_freq * 10
+        )
+        self.diagnostics_print = diagnostics_print
+        self.max_diagnostics_history = max_diagnostics_history
+        self.diagnostics_history = []
+
+        self.capture_spectral_gains = capture_spectral_gains
+        self.max_captured_spectral_gains = max_captured_spectral_gains
+        self.captured_spectral_gains = {}
+
         self.modules = []
         self.module_states = {}
         self._register_hooks()
 
+
+    # Does this optimizer's register hooks function even work?
+    # It seems to be returning None for one of his models
+    # Ans: Yes, the function works
+
+    # But for some reason it doesn't have BatchNorm yet. So might be a worthy addition. 
     def _register_hooks(self):
         """Registers forward/backward hooks on supported layers."""
         for _, module in self.model.named_modules():
@@ -121,6 +151,7 @@ class SaberKFAC(optim.Optimizer):
         grad_out = state["last_grad_output"]
         if isinstance(grad_out, tuple):
             grad_out = grad_out[0]
+            
         state["spatial_size"] = (
             grad_out.size(2) * grad_out.size(3)
             if isinstance(grad_out, torch.Tensor) and grad_out.dim() == 4
@@ -151,37 +182,56 @@ class SaberKFAC(optim.Optimizer):
         del state["last_input"]
         del state["last_grad_output"]
 
-    def _compute_diagnostics(self, evals, lambda_t):
-        trace = evals.sum().item()
-        log_det = torch.log(evals + lambda_t).sum().item()
-        kappa = (evals[-1] + lambda_t) / (evals[0] + lambda_t)
-        p = evals / (trace + 1e-10)
-        entropy = -torch.sum(p * torch.log(p + 1e-10))
-        reff = torch.exp(entropy).item()
+    def _should_collect_diagnostics(self):
+        return (
+            self.enable_diagnostics
+            and self.diagnostics_interval is not None
+            and self.diagnostics_interval > 0
+            and self.steps % self.diagnostics_interval == 0
+        )
 
-        if self.steps % (self.update_freq * 10) == 0:
+    def _compute_diagnostics(self, evals, lambda_t, assume_sorted=False):
+        if not self._should_collect_diagnostics():
+            return None
+
+        trace_t = evals.sum()
+        shifted = evals + lambda_t
+        log_det_t = torch.log(shifted).sum()
+
+        if assume_sorted:
+            kappa_t = shifted[-1] / shifted[0]
+        else:
+            kappa_t = shifted.max() / shifted.min()
+
+        p = evals / (trace_t + 1e-10)
+        entropy_t = -torch.sum(p * torch.log(p + 1e-10))
+        reff_t = torch.exp(entropy_t)
+
+        diagnostics = {
+            "step": int(self.steps),
+            "trace": float(trace_t.item()),
+            "log_det": float(log_det_t.item()),
+            "kappa": float(kappa_t.item()),
+            "reff": float(reff_t.item()),
+        }
+        self.diagnostics_history.append(diagnostics)
+        if len(self.diagnostics_history) > self.max_diagnostics_history:
+            self.diagnostics_history.pop(0)
+
+        if self.diagnostics_print:
             print(
                 f"[SABER Diag Step {self.steps}] "
-                f"Trace: {trace:.2e}, LogDet: {log_det:.2f}, "
-                f"Kappa: {kappa:.2f}, Reff: {reff:.2f}"
+                f"Trace: {diagnostics['trace']:.2e}, LogDet: {diagnostics['log_det']:.2f}, "
+                f"Kappa: {diagnostics['kappa']:.2f}, Reff: {diagnostics['reff']:.2f}"
             )
+
+        return diagnostics
 
     def _invert_diagonal_factor(self, factor, group):
         """Applies SABER spectral pipeline to diagonal covariance entries."""
         evals = factor.clamp(min=1e-8)
 
-        if self.steps % (self.update_freq * 10) == 0:
-            trace = evals.sum().item()
-            log_det = torch.log(evals + group["damping"]).sum().item()
-            kappa = (evals.max() + group["damping"]) / (evals.min() + group["damping"])
-            p = evals / (trace + 1e-10)
-            entropy = -torch.sum(p * torch.log(p + 1e-10))
-            reff = torch.exp(entropy).item()
-            print(
-                f"[SABER Diag Step {self.steps}] "
-                f"Trace: {trace:.2e}, LogDet: {log_det:.2f}, "
-                f"Kappa: {kappa:.2f}, Reff: {reff:.2f}"
-            )
+        self._compute_diagnostics(evals, group["damping"], assume_sorted=False)
 
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
@@ -211,16 +261,18 @@ class SaberKFAC(optim.Optimizer):
         try:
             evals, evecs = torch.linalg.eigh(factor)
             evals = evals.clamp(min=1e-8)
-            self._compute_diagnostics(evals, group["damping"])
+            self._compute_diagnostics(evals, group["damping"], assume_sorted=True)
 
-            if not hasattr(self, "captured_spectral_gains"):
-                self.captured_spectral_gains = {}
-
-            if factor.shape[0] > 64 and len(self.captured_spectral_gains) < 5:
+            if (
+                self.capture_spectral_gains
+                and factor.shape[0] > 64
+                and len(self.captured_spectral_gains) < self.max_captured_spectral_gains
+            ):
                 gains = 1.0 / (evals + group["damping"])
                 key = f"step_{self.steps}_dim_{factor.shape[0]}"
                 if key not in self.captured_spectral_gains:
                     self.captured_spectral_gains[key] = gains.detach().cpu().numpy()
+
         except torch.linalg.LinAlgError:
             return torch.eye(factor.shape[0], device=factor.device)
 
@@ -309,7 +361,7 @@ class SaberKFAC(optim.Optimizer):
                 continue
 
             if layer_type == "mha":
-                # in_proj_weight shape: (3*embed_dim, embed_dim) — fused Q, K, V.
+                # in_proj_weight shape: (3*embed_dim, embed_dim) - fused Q, K, V.
                 # A and G factors are both (embed_dim, embed_dim), so apply KFAC to
                 # each Q/K/V block independently (block-diagonal approximation).
                 # out_proj is an nn.Linear sub-module handled by the linear case.
@@ -332,7 +384,7 @@ class SaberKFAC(optim.Optimizer):
                 continue
 
             if layer_type == "rnn":
-                # Apply KFAC to weight_ih_l0 only — A factor is (embed_size, embed_size)
+                # Apply KFAC to weight_ih_l0 only - A factor is (embed_size, embed_size)
                 # and G factor is (hidden_size, hidden_size), which match weight_ih_l0's dims.
                 # All other RNN params (weight_hh, higher-layer weight_ih, biases) fall to
                 # the SGD safety fallback at the bottom of step().
@@ -360,11 +412,23 @@ class SaberKFAC(optim.Optimizer):
                 precon_grad = grad_full
                 try:
                     if inv_g is not None:
-                        precon_grad = self._left_precondition(precon_grad, inv_g, g_is_diag)
+                        inv_g_eff = inv_g
+                        if g_is_diag:
+                            if inv_g.dim() == 1 and inv_g.shape[0] != precon_grad.shape[0]:
+                                inv_g_eff = inv_g[: precon_grad.shape[0]]
+                        else:
+                            if inv_g.dim() == 2 and inv_g.shape[0] != precon_grad.shape[0]:
+                                inv_g_eff = inv_g[: precon_grad.shape[0], : precon_grad.shape[0]]
+                        precon_grad = self._left_precondition(precon_grad, inv_g_eff, g_is_diag)
+
                     if inv_a is not None:
                         inv_a_eff = inv_a
-                        if (not a_is_diag) and inv_a.dim() == 2 and inv_a.shape[0] != precon_grad.shape[1]:
-                            inv_a_eff = inv_a[: precon_grad.shape[1], : precon_grad.shape[1]]
+                        if a_is_diag:
+                            if inv_a.dim() == 1 and inv_a.shape[0] != precon_grad.shape[1]:
+                                inv_a_eff = inv_a[: precon_grad.shape[1]]
+                        else:
+                            if inv_a.dim() == 2 and inv_a.shape[0] != precon_grad.shape[1]:
+                                inv_a_eff = inv_a[: precon_grad.shape[1], : precon_grad.shape[1]]
                         precon_grad = self._right_precondition(precon_grad, inv_a_eff, a_is_diag)
                 except RuntimeError:
                     precon_grad = grad_full
@@ -435,4 +499,5 @@ class SaberKFAC(optim.Optimizer):
             buf.mul_(group["momentum"]).add_(grad)
 
         param.data.add_(buf, alpha=-group["lr"])
+
 

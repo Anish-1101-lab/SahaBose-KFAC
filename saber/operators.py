@@ -1,6 +1,10 @@
 import torch
 
-def saha_operator(eigenvalues: torch.Tensor, alpha_t: float, epsilon: float = 1e-6) -> torch.Tensor:
+def saha_operator(
+    eigenvalues: torch.Tensor, 
+    alpha_t: float, 
+    epsilon: float = 1e-6
+) -> torch.Tensor:
     """
     Applies the Saha operator (Spectral Annealing) to eigenvalues.
     

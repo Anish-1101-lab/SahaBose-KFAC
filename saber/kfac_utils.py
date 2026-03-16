@@ -24,7 +24,11 @@ class KFACUtils:
         return None
 
     @staticmethod
-    def extract_factors(layer: nn.Module, input, grad_output):
+    def extract_factors(
+        layer: nn.Module, 
+        input: torch.Tensor, 
+        grad_output: torch.Tensor
+    ):
         """
         Extracts activation-like (A) and gradient-like (G) factors.
 
@@ -94,9 +98,9 @@ class KFACUtils:
             ones = torch.ones_like(x_hat_1d)
             a = torch.cat([x_hat_1d, ones], dim=1)
 
-            # G is scalar covariance over flattened output gradients.
-            g_scalar = g_flat.reshape(-1, 1)
-            return a, g_scalar
+            # G is feature-wise covariance over output gradients.
+            # Shape: (feature_dim, feature_dim), matching LayerNorm affine rows.
+            return a, g_flat
 
         if layer_type == "embedding":
             indices = input[0] if isinstance(input, tuple) else input
@@ -157,4 +161,5 @@ class KFACUtils:
         if data.dim() != 2:
             raise ValueError("compute_diag_cov expects a 2D tensor")
         return (data * data).mean(dim=0)
+
 
