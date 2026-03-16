@@ -178,6 +178,13 @@ class SaberKFAC(optim.Optimizer):
             del state["last_grad_output"]
             return
 
+        # Keep factor statistics in fp32 so eigendecomposition is supported/stable
+        # under AMP (fp16/bf16) training.
+        if isinstance(a_raw, torch.Tensor) and a_raw.is_floating_point():
+            a_raw = a_raw.float()
+        if isinstance(g_raw, torch.Tensor) and g_raw.is_floating_point():
+            g_raw = g_raw.float()
+
         grad_out = state["last_grad_output"]
         if isinstance(grad_out, tuple):
             grad_out = grad_out[0]
@@ -205,6 +212,16 @@ class SaberKFAC(optim.Optimizer):
                 state["g_is_diag"] = True
             else:
                 g_cov = KFACUtils.compute_cov(g_raw)
+
+        # Keep EMA-running factors in fp32 for numerical stability and eigh compatibility.
+        if a_cov is not None and a_cov.is_floating_point():
+            a_cov = a_cov.float()
+        if g_cov is not None and g_cov.is_floating_point():
+            g_cov = g_cov.float()
+        if state["a_factor"] is not None and state["a_factor"].is_floating_point():
+            state["a_factor"] = state["a_factor"].float()
+        if state["g_factor"] is not None and state["g_factor"].is_floating_point():
+            state["g_factor"] = state["g_factor"].float()
 
         state["a_factor"] = self._ema_update(state["a_factor"], a_cov)
         state["g_factor"] = self._ema_update(state["g_factor"], g_cov)
@@ -259,7 +276,7 @@ class SaberKFAC(optim.Optimizer):
 
     def _invert_diagonal_factor(self, factor, group):
         """Applies SABER spectral pipeline to diagonal covariance entries."""
-        evals = factor.clamp(min=1e-8)
+        evals = factor.float().clamp(min=1e-8)
 
         self._compute_diagnostics(evals, group["damping"], assume_sorted=False)
 
@@ -289,7 +306,19 @@ class SaberKFAC(optim.Optimizer):
             return self._invert_diagonal_factor(factor, group)
 
         try:
-            evals, evecs = torch.linalg.eigh(factor)
+            factor_fp32 = factor.float() if factor.is_floating_point() else factor
+            try:
+                evals, evecs = torch.linalg.eigh(factor_fp32)
+            except (NotImplementedError, RuntimeError) as err:
+                # Some environments can miss CUDA eigh kernels for specific dtypes.
+                # Fallback to CPU fp32 eigendecomposition and copy results back.
+                msg = str(err).lower()
+                if ("not implemented" not in msg) and ("linalg_eigh" not in msg):
+                    raise
+                evals_cpu, evecs_cpu = torch.linalg.eigh(factor_fp32.detach().cpu())
+                evals = evals_cpu.to(factor_fp32.device)
+                evecs = evecs_cpu.to(factor_fp32.device)
+
             evals = evals.clamp(min=1e-8)
             self._compute_diagnostics(evals, group["damping"], assume_sorted=True)
 
@@ -326,16 +355,26 @@ class SaberKFAC(optim.Optimizer):
     def _left_precondition(self, grad, inv_factor, is_diag):
         if inv_factor is None:
             return grad
+
+        grad_dtype = grad.dtype
+        grad_work = grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
         if is_diag:
-            return inv_factor.unsqueeze(1) * grad
-        return inv_factor @ grad
+            out = inv_factor.unsqueeze(1) * grad_work
+        else:
+            out = inv_factor @ grad_work
+        return out if out.dtype == grad_dtype else out.to(grad_dtype)
 
     def _right_precondition(self, grad, inv_factor, is_diag):
         if inv_factor is None:
             return grad
+
+        grad_dtype = grad.dtype
+        grad_work = grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
         if is_diag:
-            return grad * inv_factor.unsqueeze(0)
-        return grad @ inv_factor
+            out = grad_work * inv_factor.unsqueeze(0)
+        else:
+            out = grad_work @ inv_factor
+        return out if out.dtype == grad_dtype else out.to(grad_dtype)
 
     def _apply_update_once(self, param, grad, group, updated_params):
         if param is None or grad is None:

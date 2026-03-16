@@ -285,7 +285,7 @@ def run_training(
     amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(args.mixed_precision)
     use_amp = amp_dtype is not None and device.type == "cuda"
     use_scaler = use_amp and amp_dtype == torch.float16
-    scaler = torch.cuda.amp.GradScaler(enabled=use_scaler)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
     for epoch in range(1, args.epochs + 1):
         epoch_start = time.time()
