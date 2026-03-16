@@ -1,21 +1,28 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import argparse
 import json
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import torch
 import torch.nn as nn
 from torch.profiler import ProfilerActivity, profile, schedule, tensorboard_trace_handler
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+REPO_ROOT = Path(__file__).resolve().parents[4]
+SRC_ROOT = REPO_ROOT / "src"
+PROFILER_DIR = Path(__file__).resolve().parent
 
-from saber.optimizer import SaberKFAC
-from tooling.profiling.saber_profiler import OptimizerBreakpointProfiler
+for p in (SRC_ROOT, PROFILER_DIR):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from saber_optim_loader import load_saber_kfac
+from saber_profiler import OptimizerBreakpointProfiler
+
+SaberKFAC = load_saber_kfac()
 
 
 class TinyMLP(nn.Module):
@@ -118,6 +125,11 @@ def profiler_sort_key(device: torch.device) -> str:
     return "self_cpu_time_total"
 
 
+def default_output_dir() -> Path:
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return SRC_ROOT / "results" / "profiling" / ts
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Internal SABER-KFAC profiling runner")
     parser.add_argument("--model", choices=["mlp", "cnn", "transformer"], default="mlp")
@@ -133,7 +145,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--enable-bose", action="store_true")
     parser.add_argument("--include-precondition", action="store_true")
-    parser.add_argument("--output-dir", default="profiling_runs/latest")
+    parser.add_argument("--output-dir", default=None)
     parser.add_argument("--top-ops", type=int, default=40)
     return parser.parse_args()
 
@@ -143,7 +155,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
 
     device = torch.device(args.device)
-    output_dir = Path(args.output_dir)
+    output_dir = Path(args.output_dir) if args.output_dir else default_output_dir()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     model = make_model(args.model).to(device)
@@ -233,4 +245,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
