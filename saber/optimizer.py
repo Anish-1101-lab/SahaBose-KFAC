@@ -29,6 +29,7 @@ class SaberKFAC(optim.Optimizer):
         max_diagnostics_history=1000,
         capture_spectral_gains=False,
         max_captured_spectral_gains=5,
+        trainable_only=False,
     ):
         """
         SABER-KFAC optimizer with scalable approximations for large layers.
@@ -53,6 +54,7 @@ class SaberKFAC(optim.Optimizer):
             max_diagnostics_history: Max number of diagnostics snapshots kept in memory.
             capture_spectral_gains: Captures sampled spectral gains for offline analysis.
             max_captured_spectral_gains: Maximum number of sampled spectral gain tensors to store.
+            trainable_only: Register KFAC hooks only on modules with trainable parameters.
         """
         defaults = dict(
             lr=lr,
@@ -82,6 +84,7 @@ class SaberKFAC(optim.Optimizer):
         self.capture_spectral_gains = capture_spectral_gains
         self.max_captured_spectral_gains = max_captured_spectral_gains
         self.captured_spectral_gains = {}
+        self.trainable_only = trainable_only
 
         self.modules = []
         self.module_states = {}
@@ -93,11 +96,38 @@ class SaberKFAC(optim.Optimizer):
     # Ans: Yes, the function works
 
     # But for some reason it doesn't have BatchNorm yet. So might be a worthy addition. 
+    def _module_has_trainable_params(self, module, layer_type):
+        if layer_type == "mha":
+            in_proj_weight = getattr(module, "in_proj_weight", None)
+            in_proj_bias = getattr(module, "in_proj_bias", None)
+            return (
+                (in_proj_weight is not None and in_proj_weight.requires_grad)
+                or (in_proj_bias is not None and in_proj_bias.requires_grad)
+            )
+
+        if layer_type == "rnn":
+            params = [
+                getattr(module, "weight_ih_l0", None),
+                getattr(module, "weight_hh_l0", None),
+                getattr(module, "bias_ih_l0", None),
+                getattr(module, "bias_hh_l0", None),
+            ]
+            return any(p is not None and p.requires_grad for p in params)
+
+        weight = getattr(module, "weight", None)
+        bias = getattr(module, "bias", None)
+        return (
+            (weight is not None and weight.requires_grad)
+            or (bias is not None and bias.requires_grad)
+        )
+
     def _register_hooks(self):
         """Registers forward/backward hooks on supported layers."""
         for _, module in self.model.named_modules():
             layer_type = KFACUtils.get_layer_type(module)
             if layer_type is None:
+                continue
+            if self.trainable_only and not self._module_has_trainable_params(module, layer_type):
                 continue
 
             self.modules.append(module)

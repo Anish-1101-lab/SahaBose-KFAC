@@ -1,5 +1,6 @@
 import argparse
 import copy
+import os
 import time
 
 import matplotlib.pyplot as plt
@@ -8,25 +9,25 @@ import torch.nn as nn
 import torch.nn.functional as F
 from datasets import load_dataset
 from peft import LoraConfig, TaskType, get_peft_model
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader
 from transformers import BertModel, BertTokenizer, RobertaModel, RobertaTokenizer
 
 from saber.optimizer import SaberKFAC
 
-# ── Optimizer colors (consistent with other scripts) ────────────────────────
 OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
-    "kfac":  "#F39C12",
+    "kfac": "#F39C12",
     "saber": "#2ECC71",
 }
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# 1.  LORA
-# ════════════════════════════════════════════════════════════════════════════
-
-def apply_lora(model: "TextClassifier", rank: int, alpha: float) -> None:
-    """Wrap the encoder with peft LoRA adapters on Q and V projections."""
+def apply_lora(
+    model: "TextClassifier",
+    rank: int,
+    alpha: float,
+    enable_gradient_checkpointing: bool,
+) -> None:
+    """Wrap the encoder with LoRA adapters on Q and V projections."""
     lora_cfg = LoraConfig(
         task_type=TaskType.FEATURE_EXTRACTION,
         r=rank,
@@ -37,22 +38,24 @@ def apply_lora(model: "TextClassifier", rank: int, alpha: float) -> None:
     )
     model.encoder = get_peft_model(model.encoder, lora_cfg)
 
-    # Required so frozen base weights still pass gradients through checkpoints
+    # Needed for gradient flow when base weights are frozen.
     model.encoder.enable_input_require_grads()
-    model.encoder.gradient_checkpointing_enable()
+    if enable_gradient_checkpointing:
+        model.encoder.gradient_checkpointing_enable()
+    elif hasattr(model.encoder, "gradient_checkpointing_disable"):
+        model.encoder.gradient_checkpointing_disable()
 
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
-    print(f"LoRA applied (rank={rank}, alpha={alpha}) | "
-          f"Trainable params: {trainable:,} / {total:,} ({100*trainable/total:.2f}%)")
+    print(
+        f"LoRA applied (rank={rank}, alpha={alpha}, "
+        f"gradient_checkpointing={enable_gradient_checkpointing}) | "
+        f"Trainable params: {trainable:,} / {total:,} ({100 * trainable / total:.2f}%)"
+    )
 
-
-# ════════════════════════════════════════════════════════════════════════════
-# 2.  MODEL & DATASET
-# ════════════════════════════════════════════════════════════════════════════
 
 class TextClassifier(nn.Module):
-    def __init__(self, model_name, num_classes=2):
+    def __init__(self, model_name: str, num_classes: int = 2):
         super().__init__()
         if model_name == "bert":
             self.tokenizer = BertTokenizer.from_pretrained("bert-base-uncased")
@@ -64,42 +67,64 @@ class TextClassifier(nn.Module):
             hidden_size = 768
         else:
             raise ValueError(f"Model {model_name} not supported")
+
         self.classifier = nn.Linear(hidden_size, num_classes)
 
-    def forward(self, input_ids, attention_mask) -> torch.Tensor:
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         outputs = self.encoder(input_ids, attention_mask=attention_mask)
-        pooled = outputs[1]  # [CLS] pooled output
+        pooled = outputs.pooler_output if hasattr(outputs, "pooler_output") else outputs[1]
         return self.classifier(pooled)
 
 
-class SST2Dataset(Dataset):
-    def __init__(self, hf_dataset, tokenizer, max_length=128, max_samples=None):
-        self.data = hf_dataset if max_samples is None else hf_dataset.select(range(min(max_samples, len(hf_dataset))))
-        self.tokenizer = tokenizer
-        self.max_length = max_length
+def prepare_sst2_split(
+    hf_split,
+    tokenizer,
+    max_length: int,
+    max_samples: int | None,
+    num_proc: int,
+):
+    """Tokenize once using batched map and keep variable sequence lengths for dynamic padding."""
+    data = hf_split
+    if max_samples is not None:
+        data = data.select(range(min(max_samples, len(data))))
 
-    def __len__(self):
-        return len(self.data)
+    def _tokenize(batch):
+        return tokenizer(batch["sentence"], truncation=True, max_length=max_length, padding=False)
 
-    def __getitem__(self, idx):
-        item = self.data[idx]
-        encoding = self.tokenizer(
-            str(item["sentence"]),
-            max_length=self.max_length,
-            padding="max_length",
-            truncation=True,
+    map_kwargs = dict(
+        batched=True,
+        remove_columns=["sentence", "idx"],
+        desc="Tokenizing SST-2",
+    )
+    if num_proc > 1:
+        map_kwargs["num_proc"] = num_proc
+
+    tokenized = data.map(_tokenize, **map_kwargs)
+    tokenized.set_format(type="torch", columns=["input_ids", "attention_mask", "label"])
+    return tokenized
+
+
+def make_collate_fn(tokenizer, pad_to_multiple_of: int | None):
+    def _collate(features):
+        labels = torch.tensor([int(f["label"]) for f in features], dtype=torch.long)
+        model_inputs = [
+            {
+                "input_ids": f["input_ids"],
+                "attention_mask": f["attention_mask"],
+            }
+            for f in features
+        ]
+        batch = tokenizer.pad(
+            model_inputs,
+            padding=True,
             return_tensors="pt",
+            pad_to_multiple_of=pad_to_multiple_of,
         )
-        return {
-            "input_ids": encoding["input_ids"].squeeze(0),
-            "attention_mask": encoding["attention_mask"].squeeze(0),
-            "label": torch.tensor(item["label"], dtype=torch.long),
-        }
+        batch["label"] = labels
+        return batch
 
+    return _collate
 
-# ════════════════════════════════════════════════════════════════════════════
-# 2.  UTILITY FUNCTIONS
-# ════════════════════════════════════════════════════════════════════════════
 
 def resolve_device(device_arg: str) -> torch.device:
     if device_arg == "auto":
@@ -116,7 +141,7 @@ def set_seed(seed: int) -> None:
 
 
 def validate_saber_coverage(model: nn.Module) -> None:
-    """Fail if any trainable parameters are not handled by SABER's supported layer types."""
+    """Fail if any trainable parameters are unsupported by SABER's module handlers."""
     supported_param_ids = set()
 
     for module in model.modules():
@@ -161,10 +186,6 @@ def print_full_config(args: argparse.Namespace, device: torch.device, optimizer_
     print()
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# 3.  BUILD OPTIMIZER
-# ════════════════════════════════════════════════════════════════════════════
-
 def build_optimizer(model: nn.Module, args: argparse.Namespace, optimizer_name: str | None = None):
     name = optimizer_name if optimizer_name is not None else args.optimizer
 
@@ -191,6 +212,8 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace, optimizer_name: 
             weight_decay=args.weight_decay,
             warmup_steps=args.warmup_steps,
             enable_bose=enable_bose,
+            max_full_factor_dim=args.max_full_factor_dim,
+            trainable_only=True,
         )
         hyperparams = {
             "lr": lr,
@@ -200,37 +223,43 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace, optimizer_name: 
             "momentum": args.momentum,
             "warmup_steps": args.warmup_steps,
             "enable_bose": enable_bose,
+            "max_full_factor_dim": args.max_full_factor_dim,
+            "trainable_only": True,
         }
         return optimizer, hyperparams
 
     raise ValueError(f"Unknown optimizer: {name}")
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# 4.  EVALUATE
-# ════════════════════════════════════════════════════════════════════════════
-
-def evaluate(model: nn.Module, loader: DataLoader, device: torch.device):
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    use_amp: bool,
+    amp_dtype: torch.dtype | None,
+):
     model.eval()
     total_loss = 0.0
     correct = 0
     total = 0
+
     with torch.no_grad():
         for batch in loader:
-            input_ids = batch["input_ids"].to(device)
-            attention_mask = batch["attention_mask"].to(device)
-            labels = batch["label"].to(device)
-            logits = model(input_ids, attention_mask)
-            total_loss += F.cross_entropy(logits, labels).item()
+            input_ids = batch["input_ids"].to(device, non_blocking=True)
+            attention_mask = batch["attention_mask"].to(device, non_blocking=True)
+            labels = batch["label"].to(device, non_blocking=True)
+
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                logits = model(input_ids, attention_mask)
+                loss = F.cross_entropy(logits, labels)
+
+            total_loss += loss.item()
             correct += (logits.argmax(dim=-1) == labels).sum().item()
             total += labels.size(0)
+
     model.train()
     return total_loss / len(loader), 100.0 * correct / total
 
-
-# ════════════════════════════════════════════════════════════════════════════
-# 5.  TRAINING LOOP
-# ════════════════════════════════════════════════════════════════════════════
 
 def run_training(
     model: nn.Module,
@@ -241,7 +270,7 @@ def run_training(
     device: torch.device,
 ) -> dict:
     model.train()
-    optimizer.zero_grad()
+    optimizer.zero_grad(set_to_none=True)
     start_time = time.time()
 
     train_losses = []
@@ -250,51 +279,68 @@ def run_training(
     step_times = []
 
     global_step = 0
-    running_loss = 0.0
     running_correct = 0
     running_total = 0
 
     amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(args.mixed_precision)
     use_amp = amp_dtype is not None and device.type == "cuda"
+    use_scaler = use_amp and amp_dtype == torch.float16
+    scaler = torch.cuda.amp.GradScaler(enabled=use_scaler)
 
     for epoch in range(1, args.epochs + 1):
         epoch_start = time.time()
 
         for accum_step, batch in enumerate(train_loader):
-            input_ids = batch["input_ids"].to(device)
-            attention_mask = batch["attention_mask"].to(device)
-            labels = batch["label"].to(device)
+            input_ids = batch["input_ids"].to(device, non_blocking=True)
+            attention_mask = batch["attention_mask"].to(device, non_blocking=True)
+            labels = batch["label"].to(device, non_blocking=True)
 
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 logits = model(input_ids, attention_mask)
                 loss = F.cross_entropy(logits, labels) / args.grad_accum
 
-            loss.backward()
+            if use_scaler:
+                scaler.scale(loss).backward()
+            else:
+                loss.backward()
 
-            if (accum_step + 1) % args.grad_accum == 0:
-                optimizer.step()
-                optimizer.zero_grad()
+            should_step = (accum_step + 1) % args.grad_accum == 0
+            if should_step:
+                if use_scaler:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
 
-            running_loss += loss.item() * args.grad_accum  # unscale for logging
             running_correct += (logits.argmax(dim=-1) == labels).sum().item()
             running_total += labels.size(0)
             global_step += 1
 
             if global_step % args.log_interval == 0:
                 elapsed = time.time() - start_time
-                acc = 100.0 * running_correct / running_total
+                acc = 100.0 * running_correct / max(running_total, 1)
+                current_loss = loss.item() * args.grad_accum
                 print(
-                    f"Epoch {epoch} | Step {global_step:5d} | Loss {loss.item() * args.grad_accum:.4f} | "
+                    f"Epoch {epoch} | Step {global_step:5d} | Loss {current_loss:.4f} | "
                     f"Acc {acc:.2f}% | Time {elapsed:.1f}s"
                 )
-                train_losses.append(loss.item() * args.grad_accum)
+                train_losses.append(current_loss)
                 step_times.append(elapsed)
-                running_loss = 0.0
                 running_correct = 0
                 running_total = 0
 
+        # Flush any remaining accumulated gradients at epoch boundary.
+        if len(train_loader) % args.grad_accum != 0:
+            if use_scaler:
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+
         epoch_time = time.time() - epoch_start
-        val_loss, val_acc = evaluate(model, val_loader, device)
+        val_loss, val_acc = evaluate(model, val_loader, device, use_amp=use_amp, amp_dtype=amp_dtype)
         val_losses.append(val_loss)
         val_accs.append(val_acc)
         print(
@@ -314,10 +360,6 @@ def run_training(
     }
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# 6.  PLOTTING
-# ════════════════════════════════════════════════════════════════════════════
-
 def plot_results(results: dict, save_path: str) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
     fig.patch.set_facecolor("white")
@@ -327,21 +369,27 @@ def plot_results(results: dict, save_path: str) -> None:
     for opt_name, metrics in results.items():
         color = OPTIMIZER_COLORS.get(opt_name, "#888888")
 
-        # Panel 1: Training loss
         if metrics["train_losses"]:
             steps = list(range(1, len(metrics["train_losses"]) + 1))
             ax_loss.plot(
-                steps, metrics["train_losses"],
-                label=opt_name, color=color, linewidth=2.0, alpha=0.9,
+                steps,
+                metrics["train_losses"],
+                label=opt_name,
+                color=color,
+                linewidth=2.0,
+                alpha=0.9,
             )
 
-        # Panel 2: Validation accuracy
         if metrics["val_accs"]:
             epochs = list(range(1, len(metrics["val_accs"]) + 1))
             ax_acc.plot(
-                epochs, metrics["val_accs"],
-                label=opt_name, color=color, linewidth=2.0,
-                marker="o", alpha=0.9,
+                epochs,
+                metrics["val_accs"],
+                label=opt_name,
+                color=color,
+                linewidth=2.0,
+                marker="o",
+                alpha=0.9,
             )
 
     ax_loss.set_title("Training Loss")
@@ -362,17 +410,14 @@ def plot_results(results: dict, save_path: str) -> None:
 
     fig.suptitle(
         "Text Classification: Optimizer Comparison (SST-2)",
-        fontsize=14, fontweight="bold",
+        fontsize=14,
+        fontweight="bold",
     )
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(save_path, dpi=200, bbox_inches="tight", facecolor="white")
     plt.close(fig)
-    print(f"\nPlot saved → {save_path}")
+    print(f"\nPlot saved -> {save_path}")
 
-
-# ════════════════════════════════════════════════════════════════════════════
-# 7.  ARGPARSE
-# ════════════════════════════════════════════════════════════════════════════
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train a BERT/RoBERTa text classifier on SST-2")
@@ -381,65 +426,42 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="saber",
         choices=["adamw", "kfac", "saber", "all"],
-        help="Optimizer to use. 'all' runs adamw, kfac, and saber sequentially (default: adamw)",
+        help="Optimizer to use. 'all' runs adamw, kfac, and saber sequentially.",
     )
-    parser.add_argument(
-        "--model-name",
-        type=str,
-        default="bert",
-        choices=["bert", "roberta"],
-        help="Pretrained encoder to use (default: bert)",
-    )
-    parser.add_argument("--epochs", type=int, default=3, help="Number of training epochs (default: 3)")
-    parser.add_argument("--batch-size", type=int, default=16, help="Batch size (default: 16)")
-    parser.add_argument("--log-interval", type=int, default=50, help="Logging interval in steps (default: 50)")
-    parser.add_argument(
-        "--max-samples",
-        type=int,
-        default=10000,
-        help="Cap dataset size for quick runs (default: None = full dataset)",
-    )
-    parser.add_argument(
-        "--lr",
-        type=float,
-        default=1e-5,
-        help="Learning rate override (default: adamw=3e-4, kfac/saber=1e-3)",
-    )
-    parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay (default: 0.01)")
-    parser.add_argument("--damping", type=float, default=0.01, help="SABER/KFAC damping (default: 0.01)")
-    parser.add_argument("--update-freq", type=int, default=10, help="SABER/KFAC inverse update frequency (default: 10)")
-    parser.add_argument("--momentum", type=float, default=0.9, help="SABER/KFAC momentum (default: 0.9)")
-    parser.add_argument("--warmup-steps", type=int, default=200, help="SABER/KFAC warmup steps (default: 200)")
-    parser.add_argument("--lora-rank", type=int, default=64, help="LoRA rank for Q and V projections (default: 64)")
-    parser.add_argument("--lora-alpha", type=float, default=128.0, help="LoRA alpha scaling (default: 128)")
-    parser.add_argument("--grad-accum", type=int, default=1, help="Gradient accumulation steps (default: 1)")
-    parser.add_argument(
-        "--mixed-precision",
-        type=str,
-        default="bf16",
-        choices=["none", "bf16", "fp16"],
-        help="Mixed precision mode (default: bf16)",
-    )
-    parser.add_argument("--seed", type=int, default=1, help="Random seed (default: 1)")
-    parser.add_argument(
-        "--device",
-        type=str,
-        default="auto",
-        choices=["auto", "cpu", "cuda"],
-        help="Device selection (default: auto)",
-    )
-    parser.add_argument(
-        "--save-plot",
-        type=str,
-        default="text_clf_comparison.png",
-        help="Path to save the comparison plot (default: text_clf_comparison.png)",
-    )
+    parser.add_argument("--model-name", type=str, default="bert", choices=["bert", "roberta"])
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--eval-batch-size", type=int, default=64)
+    parser.add_argument("--log-interval", type=int, default=50)
+    parser.add_argument("--max-samples", type=int, default=10000)
+    parser.add_argument("--max-length", type=int, default=128)
+    parser.add_argument("--dataset-num-proc", type=int, default=1)
+
+    parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--damping", type=float, default=0.01)
+    parser.add_argument("--update-freq", type=int, default=50)
+    parser.add_argument("--momentum", type=float, default=0.9)
+    parser.add_argument("--warmup-steps", type=int, default=200)
+    parser.add_argument("--max-full-factor-dim", type=int, default=2048)
+
+    parser.add_argument("--lora-rank", type=int, default=64)
+    parser.add_argument("--lora-alpha", type=float, default=128.0)
+    parser.add_argument("--gradient-checkpointing", action="store_true")
+
+    parser.add_argument("--grad-accum", type=int, default=1)
+    parser.add_argument("--mixed-precision", type=str, default="bf16", choices=["none", "bf16", "fp16"])
+
+    parser.add_argument("--num-workers", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--prefetch-factor", type=int, default=2)
+    parser.add_argument("--no-pin-memory", action="store_true")
+    parser.add_argument("--no-persistent-workers", action="store_true")
+
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--save-plot", type=str, default="text_clf_comparison.png")
     return parser.parse_args()
 
-
-# ════════════════════════════════════════════════════════════════════════════
-# 8.  MAIN
-# ════════════════════════════════════════════════════════════════════════════
 
 def main() -> None:
     args = parse_args()
@@ -448,27 +470,69 @@ def main() -> None:
     device = resolve_device(args.device)
     print(f"Device: {device}")
 
-    # Load dataset once
     raw = load_dataset("glue", "sst2")
 
-    # Build base model with LoRA applied (will be deepcopied per optimizer)
     print(f"Loading model: {args.model_name}")
     base_model = TextClassifier(args.model_name, num_classes=2).to(device)
-    apply_lora(base_model, rank=args.lora_rank, alpha=args.lora_alpha)
+    apply_lora(
+        base_model,
+        rank=args.lora_rank,
+        alpha=args.lora_alpha,
+        enable_gradient_checkpointing=args.gradient_checkpointing,
+    )
 
-    train_ds = SST2Dataset(raw["train"], base_model.tokenizer, max_samples=args.max_samples)
-    val_ds = SST2Dataset(raw["validation"], base_model.tokenizer, max_samples=args.max_samples)
+    train_ds = prepare_sst2_split(
+        raw["train"],
+        base_model.tokenizer,
+        max_length=args.max_length,
+        max_samples=args.max_samples,
+        num_proc=args.dataset_num_proc,
+    )
+    val_ds = prepare_sst2_split(
+        raw["validation"],
+        base_model.tokenizer,
+        max_length=args.max_length,
+        max_samples=args.max_samples,
+        num_proc=args.dataset_num_proc,
+    )
 
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
-    val_loader = DataLoader(val_ds, batch_size=32, shuffle=False)
+    pad_to_multiple_of = 8 if device.type == "cuda" else None
+    collate_fn = make_collate_fn(base_model.tokenizer, pad_to_multiple_of=pad_to_multiple_of)
+
+    pin_memory = (device.type == "cuda") and (not args.no_pin_memory)
+    persistent_workers = (args.num_workers > 0) and (not args.no_persistent_workers)
+
+    train_loader_kwargs = dict(
+        batch_size=args.batch_size,
+        shuffle=True,
+        drop_last=True,
+        collate_fn=collate_fn,
+        num_workers=args.num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=persistent_workers,
+    )
+    val_loader_kwargs = dict(
+        batch_size=args.eval_batch_size,
+        shuffle=False,
+        collate_fn=collate_fn,
+        num_workers=args.num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=persistent_workers,
+    )
+    if args.num_workers > 0:
+        train_loader_kwargs["prefetch_factor"] = args.prefetch_factor
+        val_loader_kwargs["prefetch_factor"] = args.prefetch_factor
+
+    train_loader = DataLoader(train_ds, **train_loader_kwargs)
+    val_loader = DataLoader(val_ds, **val_loader_kwargs)
 
     optimizers_to_run = ["adamw", "kfac", "saber"] if args.optimizer == "all" else [args.optimizer]
 
     results = {}
     for opt_name in optimizers_to_run:
-        print(f"\n{'═' * 60}")
+        print(f"\n{'=' * 60}")
         print(f"  Optimizer: {opt_name.upper()}")
-        print(f"{'═' * 60}")
+        print(f"{'=' * 60}")
 
         model = copy.deepcopy(base_model)
         optimizer, hyperparams = build_optimizer(model, args, opt_name)
@@ -482,18 +546,16 @@ def main() -> None:
             f"Val Loss {metrics['final_val_loss']:.4f} | Total Time {metrics['total_time']:.1f}s"
         )
 
-    # Final comparison table
-    print(f"\n{'═' * 60}")
+    print(f"\n{'=' * 60}")
     print(f"  {'Optimizer':<10} {'Val Acc':>10} {'Val Loss':>10} {'Time':>10}")
-    print(f"  {'-'*10} {'-'*10} {'-'*10} {'-'*10}")
+    print(f"  {'-' * 10} {'-' * 10} {'-' * 10} {'-' * 10}")
     for opt_name, metrics in results.items():
         print(
             f"  {opt_name:<10} {metrics['final_val_acc']:>9.2f}% "
             f"{metrics['final_val_loss']:>10.4f} {metrics['total_time']:>9.1f}s"
         )
-    print(f"{'═' * 60}")
+    print(f"{'=' * 60}")
 
-    # Generate plots
     plot_results(results, args.save_plot)
 
 

@@ -1,9 +1,23 @@
+﻿# Core deep learning stack
 torch>=2.0.0
-torchvision
-pytest
-transformers
-datasets
-tiktoken
-matplotlib
-numpy
-peft
+torchvision>=0.15.0
+
+# Numerical + plotting
+numpy>=1.24.0
+matplotlib>=3.7.0
+
+# Hugging Face + PEFT stack used by training scripts
+datasets>=2.14.0
+transformers>=4.38.0
+peft>=0.9.0
+accelerate>=0.27.0
+sentencepiece>=0.1.99
+
+# Utilities used in repo scripts
+tiktoken>=0.5.0
+
+# Profiling trace viewer (for tooling/profiling)
+tensorboard>=2.14.0
+
+# Tests
+pytest>=7.4.0
