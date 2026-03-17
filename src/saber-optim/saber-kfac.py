@@ -36,6 +36,8 @@ class SaberKFAC(optim.Optimizer):
         capture_spectral_gains=False,
         max_captured_spectral_gains=5,
         trainable_only=False,
+        lora_only=False,
+        debug_registration=False,
     ):
         defaults = dict(
             lr=lr,
@@ -66,6 +68,8 @@ class SaberKFAC(optim.Optimizer):
         self.max_captured_spectral_gains = max_captured_spectral_gains
         self.captured_spectral_gains = {}
         self.trainable_only = trainable_only
+        self.lora_only = lora_only
+        self.debug_registration = debug_registration
 
         self.modules = []
         self.module_states = {}
@@ -97,12 +101,15 @@ class SaberKFAC(optim.Optimizer):
         )
 
     def _register_hooks(self):
-        for _, module in self.model.named_modules():
+        for name, module in self.model.named_modules():
             layer_type = KFACUtils.get_layer_type(module)
             if layer_type is None:
                 continue
             if self.trainable_only and not self._module_has_trainable_params(module, layer_type):
                 continue
+            if self.trainable_only and self.lora_only and layer_type == "linear":
+                if "lora" not in name.lower():
+                    continue
 
             self.modules.append(module)
             self.module_states[module] = {
@@ -118,13 +125,30 @@ class SaberKFAC(optim.Optimizer):
             module.register_forward_hook(self._save_input)
             module.register_full_backward_hook(self._save_grad_output)
 
+        if self.debug_registration:
+            self._print_registration_summary()
+
+
+    def _print_registration_summary(self):
+        print(f"SABER: {len(self.modules)} modules registered")
+        for module in self.modules:
+            state = self.module_states[module]
+            weight = getattr(module, "weight", None)
+            weight_shape = tuple(weight.shape) if isinstance(weight, torch.Tensor) else "N/A"
+            print(f"  {state['layer_type']}: {module.__class__.__name__} weight={weight_shape}")
     def _save_input(self, module, input, output):
         if module in self.module_states and self.steps % self.update_freq == 0:
-            self.module_states[module]["last_input"] = input
+            a = input[0] if isinstance(input, tuple) else input
+            if isinstance(a, torch.Tensor):
+                a = a.detach()
+            self.module_states[module]["last_input"] = (a,)
 
     def _save_grad_output(self, module, grad_input, grad_output):
         if module in self.module_states and self.steps % self.update_freq == 0:
-            self.module_states[module]["last_grad_output"] = grad_output
+            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
+            if isinstance(g, torch.Tensor):
+                g = g.detach()
+            self.module_states[module]["last_grad_output"] = (g,)
 
     def _ema_update(self, old_factor, new_factor, decay=0.95):
         if new_factor is None:
@@ -524,4 +548,8 @@ class SaberKFAC(optim.Optimizer):
             buf.mul_(group["momentum"]).add_(grad)
 
         param.data.add_(buf, alpha=-group["lr"])
+
+
+
+
 

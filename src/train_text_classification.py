@@ -217,6 +217,7 @@ def build_optimizer(model, opt_name):
             enable_bose=SABER_ENABLE_BOSE,
             max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
             trainable_only=True,
+            lora_only=True,
         )
         hp = {
             "lr": SABER_LR, "damping": SABER_DAMPING, "update_freq": SABER_UPDATE_FREQ,
@@ -239,6 +240,7 @@ def build_optimizer(model, opt_name):
             enable_bose=False,
             max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
             trainable_only=True,
+            lora_only=True,
         )
         hp = {
             "lr": KFAC_LR, "damping": KFAC_DAMPING, "update_freq": KFAC_UPDATE_FREQ,
@@ -484,6 +486,8 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
 
 
 
