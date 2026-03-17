@@ -5,7 +5,6 @@ All config is hardcoded at the top. No argparse.
 Runs: AdamW baseline, then SABER-KFAC with tuned hyperparams.
 """
 
-import copy
 import json
 import os
 import time
@@ -414,15 +413,19 @@ def main():
 
     raw = load_dataset("glue", "sst2")
 
-    print(f"Loading model: {MODEL_NAME}")
-    base_model = TextClassifier(MODEL_NAME, NUM_CLASSES).to(device)
-    apply_lora(base_model)
+    print(f"Loading tokenizer: {MODEL_NAME}")
+    bootstrap_model = TextClassifier(MODEL_NAME, NUM_CLASSES).to(device)
 
-    train_ds = prepare_split(raw["train"], base_model.tokenizer)
-    val_ds = prepare_split(raw["validation"], base_model.tokenizer)
+    tokenizer = bootstrap_model.tokenizer
+    del bootstrap_model
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    train_ds = prepare_split(raw["train"], tokenizer)
+    val_ds = prepare_split(raw["validation"], tokenizer)
 
     pad_mult = 8 if device.type == "cuda" else None
-    collate = make_collate_fn(base_model.tokenizer, pad_mult)
+    collate = make_collate_fn(tokenizer, pad_mult)
 
     use_persistent = PERSISTENT_WORKERS and NUM_WORKERS > 0
     loader_kw = dict(
@@ -442,7 +445,12 @@ def main():
         print(f"  Optimizer: {opt_name.upper()}")
         print(f"{'=' * 60}")
 
-        model = copy.deepcopy(base_model)
+        torch.manual_seed(SEED)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(SEED)
+
+        model = TextClassifier(MODEL_NAME, NUM_CLASSES).to(device)
+        apply_lora(model)
         optimizer, hp = build_optimizer(model, opt_name)
 
         print("\n  Hyperparams:")
@@ -456,7 +464,11 @@ def main():
         print(
             f"\n[{opt_name}] Val Acc {metrics['final_val_acc']:.2f}% | "
             f"Val Loss {metrics['final_val_loss']:.4f} | Time {metrics['total_time']:.1f}s"
-        )
+         )
+
+        del model, optimizer
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     # Summary table
     print(f"\n{'=' * 60}")
@@ -472,5 +484,9 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+
 
 

@@ -119,11 +119,11 @@ class SaberKFAC(optim.Optimizer):
             module.register_full_backward_hook(self._save_grad_output)
 
     def _save_input(self, module, input, output):
-        if module in self.module_states:
+        if module in self.module_states and self.steps % self.update_freq == 0:
             self.module_states[module]["last_input"] = input
 
     def _save_grad_output(self, module, grad_input, grad_output):
-        if module in self.module_states:
+        if module in self.module_states and self.steps % self.update_freq == 0:
             self.module_states[module]["last_grad_output"] = grad_output
 
     def _ema_update(self, old_factor, new_factor, decay=0.95):
@@ -136,6 +136,8 @@ class SaberKFAC(optim.Optimizer):
     def _update_factors(self, module):
         state = self.module_states[module]
         if "last_input" not in state or "last_grad_output" not in state:
+            state.pop("last_input", None)
+            state.pop("last_grad_output", None)
             return
 
         layer_type = state["layer_type"]
@@ -171,7 +173,12 @@ class SaberKFAC(optim.Optimizer):
             g_cov = KFACUtils.compute_cov(g_raw)
             state["a_is_diag"] = True
         else:
-            a_cov = KFACUtils.compute_cov(a_raw)
+            in_dim = a_raw.shape[1] if a_raw.dim() == 2 else None
+            if in_dim is not None and in_dim > self.max_full_factor_dim:
+                a_cov = KFACUtils.compute_diag_cov(a_raw)
+                state["a_is_diag"] = True
+            else:
+                a_cov = KFACUtils.compute_cov(a_raw)
 
             out_dim = g_raw.shape[1] if g_raw.dim() == 2 else None
             if out_dim is not None and out_dim > self.max_full_factor_dim:
@@ -312,7 +319,7 @@ class SaberKFAC(optim.Optimizer):
         else:
             reconstructed_weights = 1.0 / (evals_annealed + group["damping"])
 
-        return evecs @ torch.diag(reconstructed_weights) @ evecs.t()
+        return (evecs * reconstructed_weights.unsqueeze(0)) @ evecs.t()
 
     def _left_precondition(self, grad, inv_factor, is_diag):
         if inv_factor is None:
@@ -517,3 +524,4 @@ class SaberKFAC(optim.Optimizer):
             buf.mul_(group["momentum"]).add_(grad)
 
         param.data.add_(buf, alpha=-group["lr"])
+

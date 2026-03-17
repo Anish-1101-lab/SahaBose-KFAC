@@ -11,7 +11,6 @@ Requires: torch, transformers, datasets, peft, matplotlib
     pip install transformers datasets peft matplotlib
 """
 
-import copy
 import json
 import os
 import time
@@ -99,11 +98,20 @@ OPTIMIZER_COLORS = {
 # MODEL + LORA
 # ═══════════════════════════════════════════════════════════════════════════
 
-def load_model_and_tokenizer(device):
-    print(f"Loading tokenizer and model: {MODEL_NAME}")
+def load_tokenizer():
+    print(f"Loading tokenizer: {MODEL_NAME}")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+    return tokenizer
+
+
+def load_model_and_tokenizer(device, tokenizer=None):
+    if tokenizer is None:
+        print(f"Loading tokenizer and model: {MODEL_NAME}")
+        tokenizer = load_tokenizer()
+    else:
+        print(f"Loading model: {MODEL_NAME}")
 
     model = AutoModelForCausalLM.from_pretrained(
         MODEL_NAME,
@@ -439,11 +447,8 @@ def main():
     raw_val = split["test"]
     print(f"Train: {len(raw_train)}, Val: {len(raw_val)}")
 
-    # ── Load base model ────────────────────────────────────────────────
-    base_model, tokenizer = load_model_and_tokenizer(device)
-
-    if USE_LORA:
-        base_model = apply_lora(base_model)
+    # ── Load tokenizer once; instantiate models per optimizer run ──────
+    tokenizer = load_tokenizer()
 
     # ── Build datasets ─────────────────────────────────────────────────
     train_dataset = SQuADCLMDataset(raw_train, tokenizer, MAX_LENGTH)
@@ -471,7 +476,14 @@ def main():
         print(f"  Optimizer: {opt_name.upper()}")
         print(f"{'=' * 60}")
 
-        model = copy.deepcopy(base_model)
+        torch.manual_seed(SEED)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(SEED)
+
+        model, _ = load_model_and_tokenizer(device, tokenizer=tokenizer)
+        if USE_LORA:
+            model = apply_lora(model)
+
         optimizer, hp = build_optimizer(model, opt_name)
 
         print("\n  Hyperparams:")
@@ -511,3 +523,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
