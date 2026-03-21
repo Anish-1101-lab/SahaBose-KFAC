@@ -1,0 +1,12 @@
+{
+  "model": "transformer",
+  "device": "cpu",
+  "steps": 12,
+  "profile_wait": 1,
+  "profile_warmup": 1,
+  "profile_active": 4,
+  "update_freq": 4,
+  "max_full_factor_dim": 2048,
+  "enable_bose": false,
+  "include_precondition": false
+}

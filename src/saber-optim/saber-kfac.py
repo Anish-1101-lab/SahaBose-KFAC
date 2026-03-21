@@ -128,7 +128,6 @@ class SaberKFAC(optim.Optimizer):
         if self.debug_registration:
             self._print_registration_summary()
 
-
     def _print_registration_summary(self):
         print(f"SABER: {len(self.modules)} modules registered")
         for module in self.modules:
@@ -136,6 +135,7 @@ class SaberKFAC(optim.Optimizer):
             weight = getattr(module, "weight", None)
             weight_shape = tuple(weight.shape) if isinstance(weight, torch.Tensor) else "N/A"
             print(f"  {state['layer_type']}: {module.__class__.__name__} weight={weight_shape}")
+
     def _save_input(self, module, input, output):
         if module in self.module_states and self.steps % self.update_freq == 0:
             a = input[0] if isinstance(input, tuple) else input

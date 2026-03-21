@@ -1,11 +1,16 @@
-"""
-Text Classification: BERT + LoRA on SST-2
-==========================================
+﻿"""
+Text Classification: LLaMA 3.2 1B + LoRA on SST-2
+====================================================
+Fine-tunes LLaMA 3.2 1B as a sequence classifier on SST-2.
 All config is hardcoded at the top. No argparse.
-Runs: AdamW baseline, then SABER-KFAC with tuned hyperparams.
+Runs optimizers side by side with copy.deepcopy.
+
+Requires: torch, transformers, datasets, peft, matplotlib
+    pip install transformers datasets peft matplotlib
 """
 
 import copy
+import json
 import os
 import time
 
@@ -15,39 +20,44 @@ import torch.nn as nn
 import torch.nn.functional as F
 from datasets import load_dataset
 from peft import LoraConfig, TaskType, get_peft_model
-from torch.utils.data import DataLoader
-from transformers import BertModel, BertTokenizer, RobertaModel, RobertaTokenizer
+from torch.utils.data import DataLoader, Dataset
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
-from saber.optimizer import SaberKFAC
+from run_utils import prepare_run_dir
+from saber_optim_loader import load_saber_kfac
+
+SaberKFAC = load_saber_kfac()
 
 # ═══════════════════════════════════════════════════════════════════════════
-# CONFIG — edit everything here
+# CONFIG
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Which optimizers to run (in order). Options: "adamw", "kfac", "saber"
-OPTIMIZERS_TO_RUN = ["adamw", "saber"]
+OPTIMIZERS_TO_RUN = ["saber"]
 
-# Model
-MODEL_NAME = "bert"          # "bert" or "roberta"
+# Model — requires HF login + Meta license acceptance
+MODEL_NAME = "meta-llama/Llama-3.2-1B-Instruct"
 NUM_CLASSES = 2
 
 # LoRA
-LORA_RANK = 32
+USE_LORA = True
+LORA_RANK = 16
 LORA_ALPHA = 32.0
-GRADIENT_CHECKPOINTING = False
+LORA_TARGET_MODULES = ["q_proj", "v_proj"]
+GRADIENT_CHECKPOINTING = True
 
 # Data
-MAX_SAMPLES = 20000
-MAX_LENGTH = 1024
+MAX_SAMPLES = 30000
+MAX_LENGTH = 256                # SST-2 sentences are short
 DATASET_NUM_PROC = 1
 
 # Training
 EPOCHS = 1
-BATCH_SIZE = 16
-EVAL_BATCH_SIZE = 64
-GRAD_ACCUM = 2
-MIXED_PRECISION = "bf16"     # "none", "bf16", "fp16"
-LOG_INTERVAL = 5
+BATCH_SIZE = 4
+EVAL_BATCH_SIZE = 16
+GRAD_ACCUM = 4                  # effective batch = 16
+MIXED_PRECISION = "bf16"
+LOG_INTERVAL = 20
 
 # DataLoader
 NUM_WORKERS = min(4, os.cpu_count() or 1)
@@ -56,32 +66,32 @@ PIN_MEMORY = True
 PERSISTENT_WORKERS = True
 
 # AdamW hyperparams
-ADAMW_LR = 3e-4
+ADAMW_LR = 2e-4
 ADAMW_WEIGHT_DECAY = 0.01
 
-# SABER-KFAC hyperparams (tuned for LoRA fine-tuning)
-SABER_LR = 3e-4              # much lower than default 1e-3; preconditioner amplifies
-SABER_DAMPING = 0.1          # raised from 0.01 — critical for small LoRA factors
-SABER_UPDATE_FREQ = 50       # less frequent; let model settle before estimating curvature
+# SABER-KFAC hyperparams
+SABER_LR = 1e-4
+SABER_DAMPING = 0.4
+SABER_UPDATE_FREQ = 40
 SABER_MOMENTUM = 0.9
 SABER_WEIGHT_DECAY = 0.01
-SABER_WARMUP_STEPS = 300     # longer warmup so Saha annealing ramps slowly
+SABER_WARMUP_STEPS = 300
 SABER_MAX_FULL_FACTOR_DIM = 2048
 SABER_ENABLE_BOSE = True
 
-# Vanilla KFAC (same as SABER but bose disabled)
-KFAC_LR = 3e-4
-KFAC_DAMPING = 0.1
-KFAC_UPDATE_FREQ = 50
+# Vanilla KFAC
+KFAC_LR = 1e-4
+KFAC_DAMPING = 0.3
+KFAC_UPDATE_FREQ = 40
 KFAC_MOMENTUM = 0.9
 KFAC_WEIGHT_DECAY = 0.01
 KFAC_WARMUP_STEPS = 300
-KFAC_MAX_FULL_FACTOR_DIM = 2048
+KFAC_MAX_FULL_FACTOR_DIM = 1024
 
 # General
 SEED = 1
-DEVICE = "auto"              # "auto", "cpu", "cuda"
-SAVE_PLOT = "text_clf_comparison.png"
+DEVICE = "auto"
+SAVE_PLOT = None
 
 OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
@@ -89,46 +99,54 @@ OPTIMIZER_COLORS = {
     "saber": "#2ECC71",
 }
 
+
 # ═══════════════════════════════════════════════════════════════════════════
-# MODEL
+# MODEL + LORA
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TextClassifier(nn.Module):
-    def __init__(self, model_name: str, num_classes: int):
-        super().__init__()
-        if model_name == "bert":
-            self.tokenizer = BertTokenizer.from_pretrained("bert-base-uncased")
-            self.encoder = BertModel.from_pretrained("bert-base-uncased")
-            hidden_size = 768
-        elif model_name == "roberta":
-            self.tokenizer = RobertaTokenizer.from_pretrained("roberta-base")
-            self.encoder = RobertaModel.from_pretrained("roberta-base")
-            hidden_size = 768
-        else:
-            raise ValueError(f"Model {model_name} not supported")
-        self.classifier = nn.Linear(hidden_size, num_classes)
+def load_model(device):
+    """
+    Loads LLaMA 3.2 1B as a sequence classifier.
+    HF's AutoModelForSequenceClassification adds a classification head
+    on top of the causal LM and uses the last non-padding token for pooling.
+    """
+    print(f"Loading model: {MODEL_NAME}")
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, use_fast=True)
 
-    def forward(self, input_ids, attention_mask):
-        outputs = self.encoder(input_ids, attention_mask=attention_mask)
-        pooled = outputs.pooler_output if hasattr(outputs, "pooler_output") else outputs[1]
-        return self.classifier(pooled)
+    # LLaMA has no pad token by default — use eos
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    model = AutoModelForSequenceClassification.from_pretrained(
+        MODEL_NAME,
+        num_labels=NUM_CLASSES,
+        torch_dtype=torch.bfloat16 if MIXED_PRECISION == "bf16" else torch.float32,
+    )
+    # The classification head needs the pad token id to find the last real token
+    model.config.pad_token_id = tokenizer.pad_token_id
+
+    if GRADIENT_CHECKPOINTING:
+        model.gradient_checkpointing_enable()
+
+    model = model.to(device)
+
+    total = sum(p.numel() for p in model.parameters())
+    print(f"Model loaded: {total:,} parameters")
+
+    return model, tokenizer
 
 
 def apply_lora(model):
     lora_cfg = LoraConfig(
-        task_type=TaskType.FEATURE_EXTRACTION,
+        task_type=TaskType.SEQ_CLS,
         r=LORA_RANK,
         lora_alpha=LORA_ALPHA,
         lora_dropout=0.0,
-        target_modules=["query", "value"],
+        target_modules=LORA_TARGET_MODULES,
         bias="none",
     )
-    model.encoder = get_peft_model(model.encoder, lora_cfg)
-    model.encoder.enable_input_require_grads()
-    if GRADIENT_CHECKPOINTING:
-        model.encoder.gradient_checkpointing_enable()
-    elif hasattr(model.encoder, "gradient_checkpointing_disable"):
-        model.encoder.gradient_checkpointing_disable()
+    model = get_peft_model(model, lora_cfg)
+    model.enable_input_require_grads()
 
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
@@ -136,37 +154,46 @@ def apply_lora(model):
         f"LoRA applied (rank={LORA_RANK}, alpha={LORA_ALPHA}) | "
         f"Trainable: {trainable:,} / {total:,} ({100 * trainable / total:.2f}%)"
     )
+    return model
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 # DATA
 # ═══════════════════════════════════════════════════════════════════════════
 
-def prepare_split(hf_split, tokenizer):
-    data = hf_split
-    if MAX_SAMPLES is not None:
-        data = data.select(range(min(MAX_SAMPLES, len(data))))
+class SST2Dataset(Dataset):
+    """Tokenized SST-2 dataset for LLaMA sequence classification."""
 
-    def _tok(batch):
-        return tokenizer(batch["sentence"], truncation=True, max_length=MAX_LENGTH, padding=False)
+    def __init__(self, hf_dataset, tokenizer, max_length):
+        self.data = hf_dataset
+        self.tokenizer = tokenizer
+        self.max_length = max_length
 
-    map_kw = dict(batched=True, remove_columns=["sentence", "idx"], desc="Tokenizing")
-    if DATASET_NUM_PROC > 1:
-        map_kw["num_proc"] = DATASET_NUM_PROC
+    def __len__(self):
+        return len(self.data)
 
-    tokenized = data.map(_tok, **map_kw)
-    tokenized.set_format(type="torch", columns=["input_ids", "attention_mask", "label"])
-    return tokenized
+    def __getitem__(self, idx):
+        item = self.data[idx]
+        encoding = self.tokenizer(
+            item["sentence"],
+            truncation=True,
+            max_length=self.max_length,
+            padding="max_length",
+            return_tensors="pt",
+        )
+        return {
+            "input_ids": encoding["input_ids"].squeeze(0),
+            "attention_mask": encoding["attention_mask"].squeeze(0),
+            "label": torch.tensor(item["label"], dtype=torch.long),
+        }
 
 
-def make_collate_fn(tokenizer, pad_multiple):
-    def _collate(features):
-        labels = torch.tensor([int(f["label"]) for f in features], dtype=torch.long)
-        inputs = [{"input_ids": f["input_ids"], "attention_mask": f["attention_mask"]} for f in features]
-        batch = tokenizer.pad(inputs, padding=True, return_tensors="pt", pad_to_multiple_of=pad_multiple)
-        batch["label"] = labels
-        return batch
-    return _collate
+def collate_fn(batch):
+    return {
+        "input_ids": torch.stack([b["input_ids"] for b in batch]),
+        "attention_mask": torch.stack([b["attention_mask"] for b in batch]),
+        "label": torch.stack([b["label"] for b in batch]),
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -181,11 +208,6 @@ def validate_saber_coverage(model):
                 supported.add(id(module.weight))
             if getattr(module, "bias", None) is not None and module.bias.requires_grad:
                 supported.add(id(module.bias))
-        if isinstance(module, nn.MultiheadAttention):
-            for attr in ("in_proj_weight", "in_proj_bias"):
-                p = getattr(module, attr, None)
-                if p is not None and p.requires_grad:
-                    supported.add(id(p))
 
     uncovered = [n for n, p in model.named_parameters() if p.requires_grad and id(p) not in supported]
     if uncovered:
@@ -197,51 +219,46 @@ def validate_saber_coverage(model):
 
 def build_optimizer(model, opt_name):
     if opt_name == "adamw":
-        opt = torch.optim.AdamW(model.parameters(), lr=ADAMW_LR, weight_decay=ADAMW_WEIGHT_DECAY)
+        opt = torch.optim.AdamW(
+            [p for p in model.parameters() if p.requires_grad],
+            lr=ADAMW_LR, weight_decay=ADAMW_WEIGHT_DECAY,
+        )
         hp = {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY}
         return opt, hp
 
     if opt_name == "saber":
         validate_saber_coverage(model)
         opt = SaberKFAC(
-            model,
-            lr=SABER_LR,
-            damping=SABER_DAMPING,
-            update_freq=SABER_UPDATE_FREQ,
-            momentum=SABER_MOMENTUM,
-            weight_decay=SABER_WEIGHT_DECAY,
-            warmup_steps=SABER_WARMUP_STEPS,
+            model, lr=SABER_LR, damping=SABER_DAMPING,
+            update_freq=SABER_UPDATE_FREQ, momentum=SABER_MOMENTUM,
+            weight_decay=SABER_WEIGHT_DECAY, warmup_steps=SABER_WARMUP_STEPS,
             enable_bose=SABER_ENABLE_BOSE,
             max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
             trainable_only=True,
         )
         hp = {
-            "lr": SABER_LR, "damping": SABER_DAMPING, "update_freq": SABER_UPDATE_FREQ,
-            "momentum": SABER_MOMENTUM, "weight_decay": SABER_WEIGHT_DECAY,
-            "warmup_steps": SABER_WARMUP_STEPS, "enable_bose": SABER_ENABLE_BOSE,
-            "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
+            "lr": SABER_LR, "damping": SABER_DAMPING,
+            "update_freq": SABER_UPDATE_FREQ, "momentum": SABER_MOMENTUM,
+            "weight_decay": SABER_WEIGHT_DECAY, "warmup_steps": SABER_WARMUP_STEPS,
+            "enable_bose": SABER_ENABLE_BOSE,
         }
         return opt, hp
 
     if opt_name == "kfac":
         validate_saber_coverage(model)
         opt = SaberKFAC(
-            model,
-            lr=KFAC_LR,
-            damping=KFAC_DAMPING,
-            update_freq=KFAC_UPDATE_FREQ,
-            momentum=KFAC_MOMENTUM,
-            weight_decay=KFAC_WEIGHT_DECAY,
-            warmup_steps=KFAC_WARMUP_STEPS,
+            model, lr=KFAC_LR, damping=KFAC_DAMPING,
+            update_freq=KFAC_UPDATE_FREQ, momentum=KFAC_MOMENTUM,
+            weight_decay=KFAC_WEIGHT_DECAY, warmup_steps=KFAC_WARMUP_STEPS,
             enable_bose=False,
             max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
             trainable_only=True,
         )
         hp = {
-            "lr": KFAC_LR, "damping": KFAC_DAMPING, "update_freq": KFAC_UPDATE_FREQ,
-            "momentum": KFAC_MOMENTUM, "weight_decay": KFAC_WEIGHT_DECAY,
-            "warmup_steps": KFAC_WARMUP_STEPS, "enable_bose": False,
-            "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
+            "lr": KFAC_LR, "damping": KFAC_DAMPING,
+            "update_freq": KFAC_UPDATE_FREQ, "momentum": KFAC_MOMENTUM,
+            "weight_decay": KFAC_WEIGHT_DECAY, "warmup_steps": KFAC_WARMUP_STEPS,
+            "enable_bose": False,
         }
         return opt, hp
 
@@ -260,14 +277,16 @@ def evaluate(model, loader, device, use_amp, amp_dtype):
             ids = batch["input_ids"].to(device, non_blocking=True)
             mask = batch["attention_mask"].to(device, non_blocking=True)
             labels = batch["label"].to(device, non_blocking=True)
+
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                logits = model(ids, mask)
-                loss = F.cross_entropy(logits, labels)
-            total_loss += loss.item()
+                outputs = model(input_ids=ids, attention_mask=mask, labels=labels)
+
+            total_loss += outputs.loss.item()
+            logits = outputs.logits
             correct += (logits.argmax(-1) == labels).sum().item()
             total += labels.size(0)
     model.train()
-    return total_loss / len(loader), 100.0 * correct / total
+    return total_loss / max(len(loader), 1), 100.0 * correct / max(total, 1)
 
 
 def run_training(model, train_loader, val_loader, optimizer, device):
@@ -277,7 +296,7 @@ def run_training(model, train_loader, val_loader, optimizer, device):
 
     train_losses, val_losses, val_accs, step_times = [], [], [], []
     global_step = 0
-    running_correct, running_total = 0, 0
+    running_correct, running_total, running_loss = 0, 0, 0.0
 
     amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(MIXED_PRECISION)
     use_amp = amp_dtype is not None and device.type == "cuda"
@@ -293,13 +312,17 @@ def run_training(model, train_loader, val_loader, optimizer, device):
             labels = batch["label"].to(device, non_blocking=True)
 
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                logits = model(ids, mask)
-                loss = F.cross_entropy(logits, labels) / GRAD_ACCUM
+                outputs = model(input_ids=ids, attention_mask=mask, labels=labels)
+                loss = outputs.loss / GRAD_ACCUM
 
             if use_scaler:
                 scaler.scale(loss).backward()
             else:
                 loss.backward()
+
+            running_loss += loss.item() * GRAD_ACCUM
+            running_correct += (outputs.logits.detach().argmax(-1) == labels).sum().item()
+            running_total += labels.size(0)
 
             if (accum_step + 1) % GRAD_ACCUM == 0:
                 if use_scaler:
@@ -308,21 +331,19 @@ def run_training(model, train_loader, val_loader, optimizer, device):
                 else:
                     optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
+                global_step += 1
 
-            running_correct += (logits.argmax(-1) == labels).sum().item()
-            running_total += labels.size(0)
-            global_step += 1
-
-            if global_step % LOG_INTERVAL == 0:
-                elapsed = time.time() - start
-                acc = 100.0 * running_correct / max(running_total, 1)
-                print(
-                    f"Epoch {epoch} | Step {global_step:5d} | "
-                    f"Loss {loss.item() * GRAD_ACCUM:.4f} | Acc {acc:.2f}% | Time {elapsed:.1f}s"
-                )
-                train_losses.append(loss.item() * GRAD_ACCUM)
-                step_times.append(elapsed)
-                running_correct, running_total = 0, 0
+                if global_step % LOG_INTERVAL == 0:
+                    elapsed = time.time() - start
+                    avg_loss = running_loss / running_total if running_total > 0 else 0
+                    acc = 100.0 * running_correct / max(running_total, 1)
+                    print(
+                        f"Epoch {epoch} | Step {global_step:5d} | "
+                        f"Loss {avg_loss:.4f} | Acc {acc:.2f}% | Time {elapsed:.1f}s"
+                    )
+                    train_losses.append(avg_loss)
+                    step_times.append(elapsed)
+                    running_correct, running_total, running_loss = 0, 0, 0.0
 
         # Flush remaining grads
         if len(train_loader) % GRAD_ACCUM != 0:
@@ -369,7 +390,7 @@ def plot_results(results):
                         label=name, color=c, linewidth=2.0, marker="o", alpha=0.9)
 
     for ax, title, xlabel, ylabel in [
-        (ax_loss, "Training Loss", "Step", "Cross-Entropy Loss"),
+        (ax_loss, "Training Loss", "Optimizer Step", "Cross-Entropy Loss"),
         (ax_acc, "Validation Accuracy", "Epoch", "Accuracy (%)"),
     ]:
         ax.set_title(title)
@@ -380,7 +401,8 @@ def plot_results(results):
         ax.grid(which="minor", alpha=0.15)
         ax.legend()
 
-    fig.suptitle("SST-2: Optimizer Comparison (BERT + LoRA)", fontsize=14, fontweight="bold")
+    lora_label = f"LoRA r={LORA_RANK}" if USE_LORA else "Full Fine-tune"
+    fig.suptitle(f"SST-2: LLaMA 3.2 1B ({lora_label})", fontsize=14, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(SAVE_PLOT, dpi=200, bbox_inches="tight", facecolor="white")
     plt.close(fig)
@@ -392,9 +414,16 @@ def plot_results(results):
 # ═══════════════════════════════════════════════════════════════════════════
 
 def main():
+    run_dir = prepare_run_dir("text_classification_llama")
+    print(f"Run directory: {run_dir}")
+
+    global SAVE_PLOT
+    SAVE_PLOT = str(run_dir / "text_clf_llama_comparison.png")
+
     torch.manual_seed(SEED)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(SEED)
+        torch.backends.cuda.matmul.allow_tf32 = True
 
     if DEVICE == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -402,30 +431,40 @@ def main():
         device = torch.device(DEVICE)
     print(f"Device: {device}")
 
+    # ── Load data ──────────────────────────────────────────────────────
     raw = load_dataset("glue", "sst2")
 
-    print(f"Loading model: {MODEL_NAME}")
-    base_model = TextClassifier(MODEL_NAME, NUM_CLASSES).to(device)
-    apply_lora(base_model)
+    # ── Load model ─────────────────────────────────────────────────────
+    base_model, tokenizer = load_model(device)
 
-    train_ds = prepare_split(raw["train"], base_model.tokenizer)
-    val_ds = prepare_split(raw["validation"], base_model.tokenizer)
+    if USE_LORA:
+        base_model = apply_lora(base_model)
 
-    pad_mult = 8 if device.type == "cuda" else None
-    collate = make_collate_fn(base_model.tokenizer, pad_mult)
+    # ── Build datasets ─────────────────────────────────────────────────
+    raw_train = raw["train"]
+    raw_val = raw["validation"]
+    if MAX_SAMPLES is not None:
+        raw_train = raw_train.select(range(min(MAX_SAMPLES, len(raw_train))))
+
+    train_dataset = SST2Dataset(raw_train, tokenizer, MAX_LENGTH)
+    val_dataset = SST2Dataset(raw_val, tokenizer, MAX_LENGTH)
+
+    print(f"Train: {len(train_dataset)}, Val: {len(val_dataset)}")
 
     use_persistent = PERSISTENT_WORKERS and NUM_WORKERS > 0
     loader_kw = dict(
-        collate_fn=collate, num_workers=NUM_WORKERS,
+        collate_fn=collate_fn,
+        num_workers=NUM_WORKERS,
         pin_memory=PIN_MEMORY and device.type == "cuda",
         persistent_workers=use_persistent,
     )
     if NUM_WORKERS > 0:
         loader_kw["prefetch_factor"] = PREFETCH_FACTOR
 
-    train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True, drop_last=True, **loader_kw)
-    val_loader = DataLoader(val_ds, batch_size=EVAL_BATCH_SIZE, shuffle=False, **loader_kw)
+    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, drop_last=True, **loader_kw)
+    val_loader = DataLoader(val_dataset, batch_size=EVAL_BATCH_SIZE, shuffle=False, **loader_kw)
 
+    # ── Run optimizers ─────────────────────────────────────────────────
     results = {}
     for opt_name in OPTIMIZERS_TO_RUN:
         print(f"\n{'=' * 60}")
@@ -448,7 +487,12 @@ def main():
             f"Val Loss {metrics['final_val_loss']:.4f} | Time {metrics['total_time']:.1f}s"
         )
 
-    # Summary table
+        # Free memory before next optimizer
+        del model, optimizer
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    # ── Summary ────────────────────────────────────────────────────────
     print(f"\n{'=' * 60}")
     print(f"  {'Optimizer':<10} {'Val Acc':>10} {'Val Loss':>10} {'Time':>10}")
     print(f"  {'-' * 10} {'-' * 10} {'-' * 10} {'-' * 10}")
@@ -457,6 +501,7 @@ def main():
     print(f"{'=' * 60}")
 
     plot_results(results)
+    (run_dir / "metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
