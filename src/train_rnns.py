@@ -9,6 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
+from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
 from saber_optim_loader import load_saber_kfac
 
@@ -46,21 +47,26 @@ class StackedRNN(nn.Module):
         return self.output_linear(out)
 
 
-def train(model, device, optimizer, epoch, batch_size, T, steps_per_epoch, log_interval=10):
+def train(model, device, optimizer, epoch, batch_size, T, steps_per_epoch, profiler, log_interval=10):
     model.train()
     total_loss = 0.0
     start_time = time.time()
 
     for step in range(1, steps_per_epoch + 1):
         x, y = generate_copy_memory_batch(batch_size, T, device=device)
-        optimizer.zero_grad()
+        with profiler.phase("zero_grad"):
+            optimizer.zero_grad()
 
-        logits = model(x)
-        logits_copy = logits[:, -10:, :]
-        loss = F.cross_entropy(logits_copy.reshape(-1, logits_copy.shape[-1]), y.reshape(-1))
+        with profiler.phase("forward"):
+            logits = model(x)
+            logits_copy = logits[:, -10:, :]
+            loss = F.cross_entropy(logits_copy.reshape(-1, logits_copy.shape[-1]), y.reshape(-1))
 
-        loss.backward()
-        optimizer.step()
+        with profiler.phase("backward"):
+            loss.backward()
+        with profiler.phase("optimizer_step"):
+            optimizer.step()
+        profiler.on_optimizer_step()
 
         total_loss += loss.item()
         if log_interval > 0 and step % log_interval == 0:
@@ -73,7 +79,7 @@ def train(model, device, optimizer, epoch, batch_size, T, steps_per_epoch, log_i
     return avg_loss, elapsed
 
 
-def test(model, device, batch_size, T, n_eval_batches=20):
+def test(model, device, batch_size, T, profiler, n_eval_batches=20):
     model.eval()
     total_loss = 0.0
     correct = 0
@@ -82,9 +88,10 @@ def test(model, device, batch_size, T, n_eval_batches=20):
     with torch.no_grad():
         for _ in range(n_eval_batches):
             x, y = generate_copy_memory_batch(batch_size, T, device=device)
-            logits = model(x)
-            logits_copy = logits[:, -10:, :]
-            total_loss += F.cross_entropy(
+            with profiler.phase("eval_step"):
+                logits = model(x)
+                logits_copy = logits[:, -10:, :]
+                total_loss += F.cross_entropy(
                 logits_copy.reshape(-1, logits_copy.shape[-1]),
                 y.reshape(-1),
                 reduction="sum",
@@ -244,6 +251,7 @@ def main():
     parser.add_argument("--grid-size", type=int, default=11, help="Grid resolution for loss surface (default: 11)")
     parser.add_argument("--grid-range", type=float, default=1.0, help="Axis range for loss surface (default: 1.0)")
     parser.add_argument("--surface-batches", type=int, default=10, help="Eval batches per grid point (default: 10)")
+    add_profiler_cli_args(parser)
     args = parser.parse_args()
 
     run_dir = prepare_run_dir("mxrnns")
@@ -274,10 +282,21 @@ def main():
             model = StackedRNN(vocab_size, args.embed_size, args.hidden_size, output_size, args.num_layers).to(device)
             optimizer = _build_optimizer(opt_name, model)
 
-            for epoch in range(1, args.epochs + 1):
-                train(model, device, optimizer, epoch, args.batch_size, args.T, args.steps_per_epoch, log_interval=0)
+            profile_this_run = args.enable_profiler and should_profile_optimizer(opt_name, args.profile_optimizer_names)
+            profiler = create_profiler_session(
+                enabled=profile_this_run,
+                device=device,
+                run_dir=run_dir,
+                label=f"{opt_name}_landscape",
+                config_path=args.profiler_config,
+            )
+            profiler.attach_optimizer(optimizer)
 
-            acc, loss_val = test(model, device, args.batch_size, args.T)
+            for epoch in range(1, args.epochs + 1):
+                train(model, device, optimizer, epoch, args.batch_size, args.T, args.steps_per_epoch, profiler, log_interval=0)
+
+            acc, loss_val = test(model, device, args.batch_size, args.T, profiler)
+            profiler.finalize()
             print(f"  Final: Acc={acc:.1f}%  Loss={loss_val:.4f}")
             summary_rows.append({"optimizer": opt_name, "accuracy": acc, "loss": loss_val})
 
@@ -314,14 +333,25 @@ def main():
 
     optimizer = _build_optimizer(opt_name, model)
 
+    profile_this_run = args.enable_profiler and should_profile_optimizer(opt_name, args.profile_optimizer_names)
+    profiler = create_profiler_session(
+        enabled=profile_this_run,
+        device=device,
+        run_dir=run_dir,
+        label=opt_name,
+        config_path=args.profiler_config,
+    )
+    profiler.attach_optimizer(optimizer)
+
     print(f"Baseline loss (random): {torch.log(torch.tensor(float(n_classes))):.4f}")
 
     total_time = 0.0
     for epoch in range(1, args.epochs + 1):
-        _, t = train(model, device, optimizer, epoch, args.batch_size, args.T, args.steps_per_epoch)
+        _, t = train(model, device, optimizer, epoch, args.batch_size, args.T, args.steps_per_epoch, profiler)
         total_time += t
 
-    acc, test_loss = test(model, device, args.batch_size, args.T)
+    acc, test_loss = test(model, device, args.batch_size, args.T, profiler)
+    profiler.finalize()
 
     print(f"\n=== Results ({opt_name}, T={args.T}) ===")
     print(f"Accuracy: {acc:.2f}%  |  Time: {total_time:.2f}s  |  Loss: {test_loss:.4f}")
@@ -341,3 +371,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+

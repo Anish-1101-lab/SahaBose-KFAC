@@ -4,13 +4,14 @@ QA Fine-tuning: LLaMA 3.2 (1B/3B) on SQuAD
 Fine-tunes LLaMA 3.2 on SQuAD formatted as causal LM.
 Supports LoRA and full fine-tuning. Runs AdamW and SABER side by side.
 
-All config is hardcoded at the top. No argparse.
+All config is hardcoded at the top. Primary training config is hardcoded; profiler flags are available via CLI.
 Same backbone pattern as text_classification.py.
 
 Requires: torch, transformers, datasets, peft, matplotlib
     pip install transformers datasets peft matplotlib
 """
 
+import argparse
 import json
 import os
 import time
@@ -22,6 +23,9 @@ import torch.nn.functional as F
 from datasets import load_dataset
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
+from run_utils import prepare_run_dir
 
 # ═══════════════════════════════════════════════════════════════════════════
 # CONFIG
@@ -280,7 +284,7 @@ def build_optimizer(model, opt_name):
 # TRAINING
 # ═══════════════════════════════════════════════════════════════════════════
 
-def evaluate(model, loader, device, use_amp, amp_dtype):
+def evaluate(model, loader, device, use_amp, amp_dtype, profiler):
     model.eval()
     total_loss, total_tokens = 0.0, 0
 
@@ -293,8 +297,9 @@ def evaluate(model, loader, device, use_amp, amp_dtype):
             # Mask padding tokens in labels
             labels = labels.masked_fill(attention_mask == 0, -100)
 
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                outputs = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+            with profiler.phase("eval_step"):
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    outputs = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
 
             # Count non-padding tokens for proper averaging
             num_tokens = (labels != -100).sum().item()
@@ -305,9 +310,10 @@ def evaluate(model, loader, device, use_amp, amp_dtype):
     return total_loss / max(total_tokens, 1)
 
 
-def run_training(model, train_loader, val_loader, optimizer, device):
+def run_training(model, train_loader, val_loader, optimizer, device, profiler):
     model.train()
-    optimizer.zero_grad(set_to_none=True)
+    with profiler.phase("zero_grad"):
+        optimizer.zero_grad(set_to_none=True)
     start = time.time()
 
     train_losses, val_losses, step_times = [], [], []
@@ -328,24 +334,29 @@ def run_training(model, train_loader, val_loader, optimizer, device):
             labels = batch["labels"].to(device, non_blocking=True)
             labels = labels.masked_fill(attention_mask == 0, -100)
 
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                outputs = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
-                loss = outputs.loss / GRAD_ACCUM
+            with profiler.phase("forward"):
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    outputs = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+                    loss = outputs.loss / GRAD_ACCUM
 
-            if use_scaler:
-                scaler.scale(loss).backward()
-            else:
-                loss.backward()
+            with profiler.phase("backward"):
+                if use_scaler:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
 
             accum_loss += loss.item()
 
             if (accum_step + 1) % GRAD_ACCUM == 0:
-                if use_scaler:
-                    scaler.step(optimizer)
-                    scaler.update()
-                else:
-                    optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
+                with profiler.phase("optimizer_step"):
+                    if use_scaler:
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        optimizer.step()
+                profiler.on_optimizer_step()
+                with profiler.phase("zero_grad"):
+                    optimizer.zero_grad(set_to_none=True)
                 global_step += 1
 
                 if global_step % LOG_INTERVAL == 0:
@@ -362,15 +373,18 @@ def run_training(model, train_loader, val_loader, optimizer, device):
 
         # Flush remaining grads
         if len(train_loader) % GRAD_ACCUM != 0:
-            if use_scaler:
-                scaler.step(optimizer)
-                scaler.update()
-            else:
-                optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
+            with profiler.phase("optimizer_step"):
+                if use_scaler:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+            profiler.on_optimizer_step()
+            with profiler.phase("zero_grad"):
+                optimizer.zero_grad(set_to_none=True)
 
         epoch_time = time.time() - epoch_start
-        vl = evaluate(model, val_loader, device, use_amp, amp_dtype)
+        vl = evaluate(model, val_loader, device, use_amp, amp_dtype, profiler)
         val_ppl = min(torch.exp(torch.tensor(vl)).item(), 1e6)
         val_losses.append(vl)
         print(f"Epoch {epoch} done | Val Loss {vl:.4f} | Val PPL {val_ppl:.1f} | Time {epoch_time:.1f}s")
@@ -423,11 +437,25 @@ def plot_results(results):
     print(f"\nPlot saved -> {SAVE_PLOT}")
 
 
+def parse_runtime_args():
+    parser = argparse.ArgumentParser(description="QA model training")
+    add_profiler_cli_args(parser)
+    return parser.parse_args()
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════════════════════
 
 def main():
+    args = parse_runtime_args()
+    run_dir = prepare_run_dir("qa")
+    print(f"Run directory: {run_dir}")
+
+    global SAVE_PLOT, SAVE_METRICS
+    SAVE_PLOT = str(run_dir / "qa_optimizer_comparison.png")
+    SAVE_METRICS = str(run_dir / "qa_metrics.json")
+
     torch.manual_seed(SEED)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(SEED)
@@ -493,7 +521,18 @@ def main():
             print(f"    {k}: {v}")
         print()
 
-        metrics = run_training(model, train_loader, val_loader, optimizer, device)
+        profile_this_run = args.enable_profiler and should_profile_optimizer(opt_name, args.profile_optimizer_names)
+        profiler = create_profiler_session(
+            enabled=profile_this_run,
+            device=device,
+            run_dir=run_dir,
+            label=opt_name,
+            config_path=args.profiler_config,
+        )
+        profiler.attach_optimizer(optimizer)
+
+        metrics = run_training(model, train_loader, val_loader, optimizer, device, profiler)
+        profiler.finalize()
         results[opt_name] = metrics
 
         val_ppl = min(torch.exp(torch.tensor(metrics["final_val_loss"])).item(), 1e6)
@@ -525,6 +564,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+
 
 
 

@@ -1,0 +1,9 @@
+{
+  "mode": "single",
+  "optimizer": "SABER-KFAC",
+  "T": 100,
+  "epochs": 1,
+  "accuracy": 13.75,
+  "test_loss": 2.0851586055755615,
+  "total_time_s": 0.3026401996612549
+}

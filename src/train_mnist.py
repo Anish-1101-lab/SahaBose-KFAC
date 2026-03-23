@@ -1,4 +1,5 @@
-﻿import json
+﻿import argparse
+import json
 import time
 
 import torch
@@ -6,6 +7,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torchvision import datasets, transforms
 
+from profiler_toolbox import (
+    add_profiler_cli_args,
+    create_profiler_session,
+    should_profile_optimizer,
+)
 from run_utils import prepare_run_dir
 from saber_optim_loader import load_saber_kfac
 
@@ -37,7 +43,13 @@ class SimpleCNN(nn.Module):
         return F.log_softmax(x, dim=1)
 
 
-def train():
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="MNIST training with SaberKFAC")
+    add_profiler_cli_args(parser)
+    return parser.parse_args()
+
+
+def train(args: argparse.Namespace):
     run_dir = prepare_run_dir("mnist")
     print(f"Run directory: {run_dir}")
 
@@ -67,6 +79,19 @@ def train():
     model = SimpleCNN().to(device)
     optimizer = SaberKFAC(model, lr=0.001, update_freq=10)
 
+    profile_this_run = args.enable_profiler and should_profile_optimizer(
+        "saber",
+        args.profile_optimizer_names,
+    )
+    profiler = create_profiler_session(
+        enabled=profile_this_run,
+        device=device,
+        run_dir=run_dir,
+        label="saber",
+        config_path=args.profiler_config,
+    )
+    profiler.attach_optimizer(optimizer)
+
     print("Starting training...")
     model.train()
     start_time = time.time()
@@ -75,11 +100,16 @@ def train():
     for epoch in range(1, 3):
         for batch_idx, (data, target) in enumerate(train_loader):
             data, target = data.to(device), target.to(device)
-            optimizer.zero_grad()
-            output = model(data)
-            loss = F.nll_loss(output, target)
-            loss.backward()
-            optimizer.step()
+            with profiler.phase("zero_grad"):
+                optimizer.zero_grad()
+            with profiler.phase("forward"):
+                output = model(data)
+                loss = F.nll_loss(output, target)
+            with profiler.phase("backward"):
+                loss.backward()
+            with profiler.phase("optimizer_step"):
+                optimizer.step()
+            profiler.on_optimizer_step()
             last_train_loss = loss.item()
 
             if batch_idx % 5 == 0:
@@ -97,10 +127,13 @@ def train():
     with torch.no_grad():
         for data, target in test_loader:
             data, target = data.to(device), target.to(device)
-            output = model(data)
-            test_loss += F.nll_loss(output, target, reduction="sum").item()
-            pred = output.argmax(dim=1, keepdim=True)
-            correct += pred.eq(target.view_as(pred)).sum().item()
+            with profiler.phase("eval_step"):
+                output = model(data)
+                test_loss += F.nll_loss(output, target, reduction="sum").item()
+                pred = output.argmax(dim=1, keepdim=True)
+                correct += pred.eq(target.view_as(pred)).sum().item()
+
+    profiler.finalize()
 
     test_loss /= len(test_loader.dataset)
     accuracy = 100.0 * correct / len(test_loader.dataset)
@@ -121,4 +154,4 @@ def train():
 
 
 if __name__ == "__main__":
-    train()
+    train(parse_args())

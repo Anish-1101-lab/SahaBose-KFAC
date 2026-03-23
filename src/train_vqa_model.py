@@ -1,11 +1,11 @@
-"""
+﻿"""
 Visual Question Answering: ViLT on VQAv2
 ==========================================
 Fine-tunes ViLT (Vision-and-Language Transformer) on VQAv2
 using AdamW as a baseline. VQA is treated as multi-label
 classification over ~3k answer classes.
 
-All config is hardcoded at the top. No argparse.
+All config is hardcoded at the top. Primary training config is hardcoded; profiler flags are available via CLI.
 
 Requires: torch, transformers, datasets, Pillow, matplotlib
     pip install transformers datasets Pillow matplotlib
@@ -14,6 +14,7 @@ Note: First run downloads COCO images (~13GB train, ~6GB val).
       Use MAX_SAMPLES to limit data for quick experiments.
 """
 
+import argparse
 import itertools
 import json
 import os
@@ -28,9 +29,12 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from transformers import ViltProcessor, ViltForQuestionAnswering
 
-# ═══════════════════════════════════════════════════════════════════════════
+from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
+from run_utils import prepare_run_dir
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # CONFIG
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 # Model
 MODEL_CHECKPOINT = "dandelin/vilt-b32-mlm"  # MLM-pretrained ViLT (no VQA head yet)
@@ -63,9 +67,9 @@ SAVE_PLOT = "vqa_adamw_baseline.png"
 SAVE_METRICS = "vqa_adamw_metrics.json"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # DATASET
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 class VQADataset(Dataset):
     """
@@ -162,11 +166,11 @@ def collate_fn(batch):
     return collated
 
 
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # TRAINING
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-def evaluate(model, loader, device, use_amp, amp_dtype):
+def evaluate(model, loader, device, use_amp, amp_dtype, profiler):
     """Computes val loss and top-1 accuracy (argmax match against best answer)."""
     model.eval()
     total_loss, correct, total = 0.0, 0, 0
@@ -184,8 +188,9 @@ def evaluate(model, loader, device, use_amp, amp_dtype):
                 pixel_mask = pixel_mask.to(device, non_blocking=True)
             labels = batch["labels"].to(device, non_blocking=True)
 
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                outputs = model(
+            with profiler.phase("eval_step"):
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    outputs = model(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     token_type_ids=token_type_ids,
@@ -207,9 +212,10 @@ def evaluate(model, loader, device, use_amp, amp_dtype):
     return total_loss / max(len(loader), 1), 100.0 * correct / max(total, 1)
 
 
-def run_training(model, train_loader, val_loader, optimizer, device):
+def run_training(model, train_loader, val_loader, optimizer, device, profiler):
     model.train()
-    optimizer.zero_grad(set_to_none=True)
+    with profiler.phase("zero_grad"):
+        optimizer.zero_grad(set_to_none=True)
     start = time.time()
 
     train_losses, val_losses, val_accs, step_times = [], [], [], []
@@ -236,8 +242,9 @@ def run_training(model, train_loader, val_loader, optimizer, device):
                 pixel_mask = pixel_mask.to(device, non_blocking=True)
             labels = batch["labels"].to(device, non_blocking=True)
 
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                outputs = model(
+            with profiler.phase("forward"):
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    outputs = model(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     token_type_ids=token_type_ids,
@@ -247,15 +254,22 @@ def run_training(model, train_loader, val_loader, optimizer, device):
                 )
                 loss = outputs.loss
 
-            if use_scaler:
-                scaler.scale(loss).backward()
-                scaler.step(optimizer)
-                scaler.update()
-            else:
-                loss.backward()
-                optimizer.step()
+            with profiler.phase("backward"):
+                if use_scaler:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
 
-            optimizer.zero_grad(set_to_none=True)
+            with profiler.phase("optimizer_step"):
+                if use_scaler:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+            profiler.on_optimizer_step()
+
+            with profiler.phase("zero_grad"):
+                optimizer.zero_grad(set_to_none=True)
 
             # Track metrics
             preds = outputs.logits.detach().argmax(dim=-1)
@@ -278,7 +292,7 @@ def run_training(model, train_loader, val_loader, optimizer, device):
                 running_loss_sum, running_correct, running_total = 0.0, 0, 0
 
         epoch_time = time.time() - epoch_start
-        vl, va = evaluate(model, val_loader, device, use_amp, amp_dtype)
+        vl, va = evaluate(model, val_loader, device, use_amp, amp_dtype, profiler)
         val_losses.append(vl)
         val_accs.append(va)
         print(f"Epoch {epoch} done | Val Loss {vl:.4f} | Val Acc {va:.2f}% | Time {epoch_time:.1f}s")
@@ -295,9 +309,9 @@ def run_training(model, train_loader, val_loader, optimizer, device):
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # PLOTTING
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 def plot_results(metrics):
     fig, (ax_loss, ax_acc) = plt.subplots(1, 2, figsize=(14, 5))
@@ -329,11 +343,25 @@ def plot_results(metrics):
     print(f"\nPlot saved -> {SAVE_PLOT}")
 
 
-# ═══════════════════════════════════════════════════════════════════════════
+def parse_runtime_args():
+    parser = argparse.ArgumentParser(description="VQA model training")
+    add_profiler_cli_args(parser)
+    return parser.parse_args()
+
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # MAIN
-# ═══════════════════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 def main():
+    args = parse_runtime_args()
+    run_dir = prepare_run_dir("vqa")
+    print(f"Run directory: {run_dir}")
+
+    global SAVE_PLOT, SAVE_METRICS
+    SAVE_PLOT = str(run_dir / "vqa_adamw_baseline.png")
+    SAVE_METRICS = str(run_dir / "vqa_adamw_metrics.json")
+
     torch.manual_seed(SEED)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(SEED)
@@ -344,7 +372,7 @@ def main():
         device = torch.device(DEVICE)
     print(f"Device: {device}")
 
-    # ── Load dataset ───────────────────────────────────────────────────
+    # â”€â”€ Load dataset â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     print("Loading VQAv2 dataset (this downloads COCO images on first run)...")
     raw_train = load_dataset("Graphcore/vqa", split="train")
     raw_val = load_dataset("Graphcore/vqa", split="validation")
@@ -356,13 +384,13 @@ def main():
 
     print(f"Train samples: {len(raw_train)}, Val samples: {len(raw_val)}")
 
-    # ── Build label mappings ───────────────────────────────────────────
+    # â”€â”€ Build label mappings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     # Use train set to determine answer vocabulary
     id2label, label2id = build_label_mappings(raw_train)
     num_labels = len(id2label)
     print(f"Number of answer classes: {num_labels}")
 
-    # ── Load processor and model ───────────────────────────────────────
+    # â”€â”€ Load processor and model â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     print(f"Loading processor and model from {MODEL_CHECKPOINT}...")
     processor = ViltProcessor.from_pretrained(MODEL_CHECKPOINT)
 
@@ -378,7 +406,7 @@ def main():
     trainable_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Parameters: {param_count:,} total, {trainable_count:,} trainable")
 
-    # ── Build datasets and loaders ─────────────────────────────────────
+    # â”€â”€ Build datasets and loaders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     print("Building datasets...")
     train_dataset = VQADataset(raw_train, processor, id2label, label2id)
     val_dataset = VQADataset(raw_val, processor, id2label, label2id)
@@ -398,18 +426,29 @@ def main():
         val_dataset, batch_size=EVAL_BATCH_SIZE, shuffle=False, **loader_kw
     )
 
-    # ── Build optimizer ────────────────────────────────────────────────
+    # â”€â”€ Build optimizer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+
+    profile_this_run = args.enable_profiler and should_profile_optimizer("adamw", args.profile_optimizer_names)
+    profiler = create_profiler_session(
+        enabled=profile_this_run,
+        device=device,
+        run_dir=run_dir,
+        label="adamw",
+        config_path=args.profiler_config,
+    )
+    profiler.attach_optimizer(optimizer)
 
     print(f"\n{'=' * 60}")
     print(f"  Optimizer: AdamW (lr={LR}, wd={WEIGHT_DECAY})")
     print(f"  Epochs: {EPOCHS}, Batch: {BATCH_SIZE}, AMP: {MIXED_PRECISION}")
     print(f"{'=' * 60}\n")
 
-    # ── Train ──────────────────────────────────────────────────────────
-    metrics = run_training(model, train_loader, val_loader, optimizer, device)
+    # â”€â”€ Train â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    metrics = run_training(model, train_loader, val_loader, optimizer, device, profiler)
+    profiler.finalize()
 
-    # ── Report ─────────────────────────────────────────────────────────
+    # â”€â”€ Report â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     print(f"\n{'=' * 60}")
     print(f"  Final Val Acc: {metrics['final_val_acc']:.2f}%")
     print(f"  Final Val Loss: {metrics['final_val_loss']:.4f}")
@@ -426,3 +465,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+

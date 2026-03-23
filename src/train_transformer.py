@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
+from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
 from saber_optim_loader import load_saber_kfac
 
@@ -237,7 +238,7 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace):
     raise ValueError(f"Unknown optimizer: {args.optimizer}")
 
 
-def run_training(model: nn.Module, loader: DataLoader, optimizer, config: GPTConfig, args: argparse.Namespace, device: torch.device):
+def run_training(model: nn.Module, loader: DataLoader, optimizer, config: GPTConfig, args: argparse.Namespace, device: torch.device, profiler):
     model.train()
     step = 0
     start_time = time.time()
@@ -254,16 +255,21 @@ def run_training(model: nn.Module, loader: DataLoader, optimizer, config: GPTCon
             input_ids = input_ids.to(device)
             targets = targets.to(device)
 
-            optimizer.zero_grad()
-            logits = model(input_ids)
-            loss = F.cross_entropy(
+            with profiler.phase("zero_grad"):
+                optimizer.zero_grad()
+            with profiler.phase("forward"):
+                logits = model(input_ids)
+                loss = F.cross_entropy(
                 logits.view(-1, config.vocab_size),
                 targets.view(-1),
             )
-            loss.backward()
+            with profiler.phase("backward"):
+                loss.backward()
 
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            optimizer.step()
+            with profiler.phase("optimizer_step"):
+                optimizer.step()
+            profiler.on_optimizer_step()
 
             with torch.no_grad():
                 preds = logits.argmax(dim=-1)
@@ -347,6 +353,7 @@ def parse_args() -> argparse.Namespace:
         choices=["auto", "cpu", "cuda"],
         help="Device selection (default: auto)",
     )
+    add_profiler_cli_args(parser)
     return parser.parse_args()
 
 
@@ -394,7 +401,18 @@ def main() -> None:
     dataset = build_dataset(config, num_tokens=args.num_tokens)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, drop_last=True)
 
-    steps, total_time, avg_loss, avg_ppl, avg_acc = run_training(model, loader, optimizer, config, args, device)
+    profile_this_run = args.enable_profiler and should_profile_optimizer(args.optimizer, args.profile_optimizer_names)
+    profiler = create_profiler_session(
+        enabled=profile_this_run,
+        device=device,
+        run_dir=run_dir,
+        label=args.optimizer,
+        config_path=args.profiler_config,
+    )
+    profiler.attach_optimizer(optimizer)
+
+    steps, total_time, avg_loss, avg_ppl, avg_acc = run_training(model, loader, optimizer, config, args, device, profiler)
+    profiler.finalize()
 
     torch.save(model.state_dict(), args.checkpoint_path)
     print(f"Checkpoint saved to {args.checkpoint_path}")
@@ -415,3 +433,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+

@@ -8,6 +8,11 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torchvision import datasets, transforms
 
+from profiler_toolbox import (
+    add_profiler_cli_args,
+    create_profiler_session,
+    should_profile_optimizer,
+)
 from run_utils import prepare_run_dir
 from saber_optim_loader import load_saber_kfac
 
@@ -74,17 +79,26 @@ def ResNet20():
     return ResNetCIFAR(BasicBlock, [3, 3, 3])
 
 
-def train(model, device, train_loader, optimizer, epoch, log_interval=50):
+def train(model, device, train_loader, optimizer, epoch, profiler, log_interval=50):
     model.train()
     total_loss = 0
     start_time = time.time()
     for batch_idx, (data, target) in enumerate(train_loader):
         data, target = data.to(device), target.to(device)
-        optimizer.zero_grad()
-        output = model(data)
-        loss = F.cross_entropy(output, target)
-        loss.backward()
-        optimizer.step()
+
+        with profiler.phase("zero_grad"):
+            optimizer.zero_grad()
+
+        with profiler.phase("forward"):
+            output = model(data)
+            loss = F.cross_entropy(output, target)
+
+        with profiler.phase("backward"):
+            loss.backward()
+
+        with profiler.phase("optimizer_step"):
+            optimizer.step()
+        profiler.on_optimizer_step()
 
         total_loss += loss.item()
         if batch_idx % log_interval == 0:
@@ -99,17 +113,18 @@ def train(model, device, train_loader, optimizer, epoch, log_interval=50):
     return avg_loss, epoch_time
 
 
-def test(model, device, test_loader):
+def test(model, device, test_loader, profiler):
     model.eval()
     test_loss = 0
     correct = 0
     with torch.no_grad():
         for data, target in test_loader:
             data, target = data.to(device), target.to(device)
-            output = model(data)
-            test_loss += F.cross_entropy(output, target, reduction="sum").item()
-            pred = output.argmax(dim=1, keepdim=True)
-            correct += pred.eq(target.view_as(pred)).sum().item()
+            with profiler.phase("eval_step"):
+                output = model(data)
+                test_loss += F.cross_entropy(output, target, reduction="sum").item()
+                pred = output.argmax(dim=1, keepdim=True)
+                correct += pred.eq(target.view_as(pred)).sum().item()
 
     test_loss /= len(test_loader.dataset)
     accuracy = 100.0 * correct / len(test_loader.dataset)
@@ -131,6 +146,7 @@ def main():
     )
     parser.add_argument("--epochs", type=int, default=2, help="Number of epochs (default: 2)")
     parser.add_argument("--batch-size", type=int, default=64, help="Batch size (default: 64)")
+    add_profiler_cli_args(parser)
     args = parser.parse_args()
 
     run_dir = prepare_run_dir("cifar")
@@ -172,14 +188,28 @@ def main():
     else:
         optimizer = SaberKFAC(model, lr=0.001, update_freq=10)
 
+    profile_this_run = args.enable_profiler and should_profile_optimizer(
+        opt_name,
+        args.profile_optimizer_names,
+    )
+    profiler = create_profiler_session(
+        enabled=profile_this_run,
+        device=device,
+        run_dir=run_dir,
+        label=opt_name,
+        config_path=args.profiler_config,
+    )
+    profiler.attach_optimizer(optimizer)
+
     total_time = 0.0
     epoch_losses = []
     for epoch in range(1, args.epochs + 1):
-        loss, t = train(model, device, train_loader, optimizer, epoch)
+        loss, t = train(model, device, train_loader, optimizer, epoch, profiler)
         total_time += t
         epoch_losses.append(loss)
 
-    acc, test_loss = test(model, device, test_loader)
+    acc, test_loss = test(model, device, test_loader, profiler)
+    profiler.finalize()
 
     print(f"\n=== Results ({opt_name}, ResNet-20) ===")
     print(f"Accuracy: {acc:.2f}% | Time: {total_time:.2f}s | Loss: {test_loss:.4f}")

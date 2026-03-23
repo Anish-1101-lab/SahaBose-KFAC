@@ -2,13 +2,14 @@
 Text Classification: LLaMA 3.2 1B + LoRA on SST-2
 ====================================================
 Fine-tunes LLaMA 3.2 1B as a sequence classifier on SST-2.
-All config is hardcoded at the top. No argparse.
+All config is hardcoded at the top. Primary training config is hardcoded; profiler flags are available via CLI.
 Runs optimizers side by side with copy.deepcopy.
 
 Requires: torch, transformers, datasets, peft, matplotlib
     pip install transformers datasets peft matplotlib
 """
 
+import argparse
 import copy
 import json
 import os
@@ -23,6 +24,7 @@ from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
+from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
 from saber_optim_loader import load_saber_kfac
 
@@ -269,7 +271,7 @@ def build_optimizer(model, opt_name):
 # TRAINING
 # ═══════════════════════════════════════════════════════════════════════════
 
-def evaluate(model, loader, device, use_amp, amp_dtype):
+def evaluate(model, loader, device, use_amp, amp_dtype, profiler):
     model.eval()
     total_loss, correct, total = 0.0, 0, 0
     with torch.no_grad():
@@ -278,8 +280,9 @@ def evaluate(model, loader, device, use_amp, amp_dtype):
             mask = batch["attention_mask"].to(device, non_blocking=True)
             labels = batch["label"].to(device, non_blocking=True)
 
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                outputs = model(input_ids=ids, attention_mask=mask, labels=labels)
+            with profiler.phase("eval_step"):
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    outputs = model(input_ids=ids, attention_mask=mask, labels=labels)
 
             total_loss += outputs.loss.item()
             logits = outputs.logits
@@ -289,9 +292,10 @@ def evaluate(model, loader, device, use_amp, amp_dtype):
     return total_loss / max(len(loader), 1), 100.0 * correct / max(total, 1)
 
 
-def run_training(model, train_loader, val_loader, optimizer, device):
+def run_training(model, train_loader, val_loader, optimizer, device, profiler):
     model.train()
-    optimizer.zero_grad(set_to_none=True)
+    with profiler.phase("zero_grad"):
+        optimizer.zero_grad(set_to_none=True)
     start = time.time()
 
     train_losses, val_losses, val_accs, step_times = [], [], [], []
@@ -311,26 +315,31 @@ def run_training(model, train_loader, val_loader, optimizer, device):
             mask = batch["attention_mask"].to(device, non_blocking=True)
             labels = batch["label"].to(device, non_blocking=True)
 
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                outputs = model(input_ids=ids, attention_mask=mask, labels=labels)
+            with profiler.phase("forward"):
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    outputs = model(input_ids=ids, attention_mask=mask, labels=labels)
                 loss = outputs.loss / GRAD_ACCUM
 
-            if use_scaler:
-                scaler.scale(loss).backward()
-            else:
-                loss.backward()
+            with profiler.phase("backward"):
+                if use_scaler:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
 
             running_loss += loss.item() * GRAD_ACCUM
             running_correct += (outputs.logits.detach().argmax(-1) == labels).sum().item()
             running_total += labels.size(0)
 
             if (accum_step + 1) % GRAD_ACCUM == 0:
-                if use_scaler:
-                    scaler.step(optimizer)
-                    scaler.update()
-                else:
-                    optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
+                with profiler.phase("optimizer_step"):
+                    if use_scaler:
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        optimizer.step()
+                profiler.on_optimizer_step()
+                with profiler.phase("zero_grad"):
+                    optimizer.zero_grad(set_to_none=True)
                 global_step += 1
 
                 if global_step % LOG_INTERVAL == 0:
@@ -347,15 +356,18 @@ def run_training(model, train_loader, val_loader, optimizer, device):
 
         # Flush remaining grads
         if len(train_loader) % GRAD_ACCUM != 0:
-            if use_scaler:
-                scaler.step(optimizer)
-                scaler.update()
-            else:
-                optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
+            with profiler.phase("optimizer_step"):
+                if use_scaler:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+            profiler.on_optimizer_step()
+            with profiler.phase("zero_grad"):
+                optimizer.zero_grad(set_to_none=True)
 
         epoch_time = time.time() - epoch_start
-        vl, va = evaluate(model, val_loader, device, use_amp, amp_dtype)
+        vl, va = evaluate(model, val_loader, device, use_amp, amp_dtype, profiler)
         val_losses.append(vl)
         val_accs.append(va)
         print(f"Epoch {epoch} done | Val Loss {vl:.4f} | Val Acc {va:.2f}% | Time {epoch_time:.1f}s")
@@ -409,11 +421,18 @@ def plot_results(results):
     print(f"\nPlot saved -> {SAVE_PLOT}")
 
 
+def parse_runtime_args():
+    parser = argparse.ArgumentParser(description="LLaMA text classification")
+    add_profiler_cli_args(parser)
+    return parser.parse_args()
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════════════════════
 
 def main():
+    args = parse_runtime_args()
     run_dir = prepare_run_dir("text_classification_llama")
     print(f"Run directory: {run_dir}")
 
@@ -479,7 +498,18 @@ def main():
             print(f"    {k}: {v}")
         print()
 
-        metrics = run_training(model, train_loader, val_loader, optimizer, device)
+        profile_this_run = args.enable_profiler and should_profile_optimizer(opt_name, args.profile_optimizer_names)
+        profiler = create_profiler_session(
+            enabled=profile_this_run,
+            device=device,
+            run_dir=run_dir,
+            label=opt_name,
+            config_path=args.profiler_config,
+        )
+        profiler.attach_optimizer(optimizer)
+
+        metrics = run_training(model, train_loader, val_loader, optimizer, device, profiler)
+        profiler.finalize()
         results[opt_name] = metrics
 
         print(
@@ -506,3 +536,8 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+
+
