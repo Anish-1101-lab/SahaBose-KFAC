@@ -13,18 +13,27 @@
     "_invert_diagonal_factor",
     "_apply_momentum_update"
   ],
+  "trace_optimizer_methods": [
+    "step",
+    "_update_factors"
+  ],
   "torch_profiler": {
-    "wait": 1,
+    "use_schedule": false,
+    "wait": 0,
     "warmup": 1,
-    "active": 10,
+    "active": 0,
     "repeat": 1,
     "profile_memory": true,
     "record_shapes": true,
     "with_stack": false,
-    "top_ops": 30
+    "top_ops": 30,
+    "export_trace": true,
+    "trace_file": "torch_trace_step_update.json",
+    "trace_focus_methods_only": true
   },
   "timing": {
-    "cuda_sync_timing": true
+    "cuda_sync_timing": false,
+    "max_duration_samples": 4096
   },
   "report": {
     "console": true,
