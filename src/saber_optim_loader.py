@@ -1,0 +1,26 @@
+﻿import importlib.util
+import sys
+from pathlib import Path
+
+
+def _load_module(module_name: str, file_path: Path):
+    if module_name in sys.modules:
+        return sys.modules[module_name]
+
+    spec = importlib.util.spec_from_file_location(module_name, str(file_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load module {module_name} from {file_path}")
+
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_saber_kfac():
+    saber_optim_dir = Path(__file__).resolve().parent / "saber-optim"
+    if str(saber_optim_dir) not in sys.path:
+        sys.path.insert(0, str(saber_optim_dir))
+
+    module = _load_module("src_saber_optim_saber_kfac", saber_optim_dir / "saber-kfac.py")
+    return module.SaberKFAC

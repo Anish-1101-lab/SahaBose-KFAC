@@ -1,0 +1,52 @@
+checkpoints/
+*.pt
+*.bin
+*.safetensors
+wandb/
+logs/
+datasets/
+__pycache__/
+*.pyc
+# Virtual environment
+venv/
+env/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Data files
+data/
+*.pt
+*.pth
+*.ckpt
+
+.claude/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Pytest
+.pytest_cache/
+
+# Large files
+*.pdf
+paper.txt
+strings.txt
+
+# Generated plots (optional - remove if you want to track them)
+# *.png
