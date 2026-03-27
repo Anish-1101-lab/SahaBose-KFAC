@@ -548,8 +548,3 @@ class SaberKFAC(optim.Optimizer):
             buf.mul_(group["momentum"]).add_(grad)
 
         param.data.add_(buf, alpha=-group["lr"])
-
-
-
-
-

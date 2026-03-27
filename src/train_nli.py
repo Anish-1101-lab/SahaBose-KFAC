@@ -1,4 +1,4 @@
-﻿"""
+"""
 Natural Language Inference: LLaMA 3.2 1B/3B + LoRA on SNLI
 ============================================================
 Fine-tunes LLaMA 3.2 as a 3-class sequence classifier on SNLI.
@@ -13,13 +13,11 @@ Note: samples with label == -1 (no gold label) are filtered out.
 Requires: torch, transformers, datasets, peft, matplotlib
 """
 
-import argparse
 import copy
 import json
 import os
 import time
 
-import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -28,8 +26,9 @@ from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
-from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
+from profiler_toolbox import create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
+from train_script_utils import parse_runtime_args_with_profiler, plot_two_panel_metrics
 from saber_optim_loader import load_saber_kfac
 
 SaberKFAC = load_saber_kfac()
@@ -396,44 +395,8 @@ def run_training(model, train_loader, val_loader, optimizer, device, profiler):
 # PLOTTING
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-def plot_results(results):
-    fig, (ax_loss, ax_acc) = plt.subplots(1, 2, figsize=(14, 5))
-    fig.patch.set_facecolor("white")
-
-    for name, m in results.items():
-        c = OPTIMIZER_COLORS.get(name, "#888888")
-        if m["train_losses"]:
-            ax_loss.plot(range(1, len(m["train_losses"]) + 1), m["train_losses"],
-                         label=name, color=c, linewidth=2.0, alpha=0.9)
-        if m["val_accs"]:
-            ax_acc.plot(range(1, len(m["val_accs"]) + 1), m["val_accs"],
-                        label=name, color=c, linewidth=2.0, marker="o", alpha=0.9)
-
-    for ax, title, xlabel, ylabel in [
-        (ax_loss, "Training Loss", "Optimizer Step", "Cross-Entropy Loss"),
-        (ax_acc, "Validation Accuracy", "Epoch", "Accuracy (%)"),
-    ]:
-        ax.set_title(title)
-        ax.set_xlabel(xlabel)
-        ax.set_ylabel(ylabel)
-        ax.grid(alpha=0.3)
-        ax.minorticks_on()
-        ax.grid(which="minor", alpha=0.15)
-        ax.legend()
-
-    model_label = MODEL_NAME.split("/")[-1]
-    lora_label = f"LoRA r={LORA_RANK}" if USE_LORA else "Full Fine-tune"
-    fig.suptitle(f"SNLI: {model_label} ({lora_label})", fontsize=14, fontweight="bold")
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
-    fig.savefig(SAVE_PLOT, dpi=200, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
-    print(f"\nPlot saved -> {SAVE_PLOT}")
 
 
-def parse_runtime_args():
-    parser = argparse.ArgumentParser(description="NLI training")
-    add_profiler_cli_args(parser)
-    return parser.parse_args()
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -441,7 +404,7 @@ def parse_runtime_args():
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 def main():
-    args = parse_runtime_args()
+    args = parse_runtime_args_with_profiler("NLI training")
     run_dir = prepare_run_dir("snli")
     print(f"Run directory: {run_dir}")
 
@@ -545,7 +508,22 @@ def main():
         print(f"  {name:<10} {m['final_val_acc']:>9.2f}% {m['final_val_loss']:>10.4f} {m['total_time']:>9.1f}s")
     print(f"{'=' * 60}")
 
-    plot_results(results)
+    model_label = MODEL_NAME.split("/")[-1]
+    lora_label = f"LoRA r={LORA_RANK}" if USE_LORA else "Full Fine-tune"
+    plot_two_panel_metrics(
+        results,
+        save_plot=SAVE_PLOT,
+        suptitle=f"SNLI: {model_label} ({lora_label})",
+        left_metric="train_losses",
+        left_title="Training Loss",
+        left_xlabel="Optimizer Step",
+        left_ylabel="Cross-Entropy Loss",
+        right_metric="val_accs",
+        right_title="Validation Accuracy",
+        right_xlabel="Epoch",
+        right_ylabel="Accuracy (%)",
+        optimizer_colors=OPTIMIZER_COLORS,
+    )
     (run_dir / "metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
 
 

@@ -1,4 +1,4 @@
-﻿"""
+"""
 Visual Question Answering: ViLT on VQAv2
 ==========================================
 Fine-tunes ViLT (Vision-and-Language Transformer) on VQAv2
@@ -14,13 +14,11 @@ Note: First run downloads COCO images (~13GB train, ~6GB val).
       Use MAX_SAMPLES to limit data for quick experiments.
 """
 
-import argparse
 import itertools
 import json
 import os
 import time
 
-import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -29,8 +27,9 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from transformers import ViltProcessor, ViltForQuestionAnswering
 
-from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
+from profiler_toolbox import create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
+from train_script_utils import parse_runtime_args_with_profiler, plot_two_panel_metrics
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # CONFIG
@@ -313,40 +312,8 @@ def run_training(model, train_loader, val_loader, optimizer, device, profiler):
 # PLOTTING
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-def plot_results(metrics):
-    fig, (ax_loss, ax_acc) = plt.subplots(1, 2, figsize=(14, 5))
-    fig.patch.set_facecolor("white")
-
-    if metrics["train_losses"]:
-        steps = range(1, len(metrics["train_losses"]) + 1)
-        ax_loss.plot(steps, metrics["train_losses"], color="#3498DB", linewidth=2.0, label="AdamW")
-    if metrics["val_accs"]:
-        epochs = range(1, len(metrics["val_accs"]) + 1)
-        ax_acc.plot(epochs, metrics["val_accs"], color="#3498DB", linewidth=2.0, marker="o", label="AdamW")
-
-    for ax, title, xlabel, ylabel in [
-        (ax_loss, "Training Loss", "Log Step", "BCE Loss"),
-        (ax_acc, "Validation Accuracy (Top-1)", "Epoch", "Accuracy (%)"),
-    ]:
-        ax.set_title(title)
-        ax.set_xlabel(xlabel)
-        ax.set_ylabel(ylabel)
-        ax.grid(alpha=0.3)
-        ax.minorticks_on()
-        ax.grid(which="minor", alpha=0.15)
-        ax.legend()
-
-    fig.suptitle("VQAv2: ViLT Fine-tuning (AdamW Baseline)", fontsize=14, fontweight="bold")
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
-    fig.savefig(SAVE_PLOT, dpi=200, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
-    print(f"\nPlot saved -> {SAVE_PLOT}")
 
 
-def parse_runtime_args():
-    parser = argparse.ArgumentParser(description="VQA model training")
-    add_profiler_cli_args(parser)
-    return parser.parse_args()
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -354,7 +321,7 @@ def parse_runtime_args():
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 def main():
-    args = parse_runtime_args()
+    args = parse_runtime_args_with_profiler("VQA model training")
     run_dir = prepare_run_dir("vqa")
     print(f"Run directory: {run_dir}")
 
@@ -455,7 +422,20 @@ def main():
     print(f"  Total Time: {metrics['total_time']:.1f}s")
     print(f"{'=' * 60}")
 
-    plot_results(metrics)
+    plot_two_panel_metrics(
+        {"AdamW": metrics},
+        save_plot=SAVE_PLOT,
+        suptitle="VQAv2: ViLT Fine-tuning (AdamW Baseline)",
+        left_metric="train_losses",
+        left_title="Training Loss",
+        left_xlabel="Log Step",
+        left_ylabel="BCE Loss",
+        right_metric="val_accs",
+        right_title="Validation Accuracy (Top-1)",
+        right_xlabel="Epoch",
+        right_ylabel="Accuracy (%)",
+        optimizer_colors={"AdamW": "#3498DB"},
+    )
 
     # Save metrics
     with open(SAVE_METRICS, "w") as f:
