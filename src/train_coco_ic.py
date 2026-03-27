@@ -65,12 +65,14 @@ Requires: torch, transformers, datasets, Pillow, matplotlib
 """
 
 import argparse
+import copy
 import json
 import os
 import time
 
 import matplotlib.pyplot as plt
 import torch
+import torch.nn as nn
 import torch.nn.functional as F  # used in collate_fn for pixel padding
 from datasets import load_dataset
 from torch.utils.data import DataLoader, Dataset
@@ -101,9 +103,31 @@ EVAL_BATCH_SIZE = 4         # batch size for scoring pairs during eval
 MIXED_PRECISION = "bf16"     # "none" | "bf16" | "fp16"
 LOG_INTERVAL    = 2
 
+# Which optimizers to run (in order). Options: "adamw", "kfac", "saber"
+OPTIMIZERS_TO_RUN = ["adamw", "saber"]
+
 # AdamW
-LR           = 5e-5
-WEIGHT_DECAY = 0.01
+ADAMW_LR           = 5e-5
+ADAMW_WEIGHT_DECAY = 0.01
+
+# SABER-KFAC
+SABER_LR = 5e-5
+SABER_DAMPING = 0.1
+SABER_UPDATE_FREQ = 50
+SABER_MOMENTUM = 0.9
+SABER_WEIGHT_DECAY = 0.01
+SABER_WARMUP_STEPS = 200
+SABER_MAX_FULL_FACTOR_DIM = 2048
+SABER_ENABLE_BOSE = True
+
+# Vanilla KFAC
+KFAC_LR = 5e-5
+KFAC_DAMPING = 0.1
+KFAC_UPDATE_FREQ = 50
+KFAC_MOMENTUM = 0.9
+KFAC_WEIGHT_DECAY = 0.01
+KFAC_WARMUP_STEPS = 200
+KFAC_MAX_FULL_FACTOR_DIM = 2048
 
 # DataLoader
 NUM_WORKERS    = min(4, os.cpu_count() or 1)
@@ -115,6 +139,12 @@ SEED         = 1
 DEVICE       = "auto"
 SAVE_PLOT    = "flickr_retrieval_baseline.png"
 SAVE_METRICS = "flickr_retrieval_metrics.json"
+
+OPTIMIZER_COLORS = {
+    "adamw": "#3498DB",
+    "kfac": "#F39C12",
+    "saber": "#2ECC71",
+}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -434,6 +464,93 @@ def evaluate(model, eval_data: Flickr30kEvalDataset, processor,
 # TRAINING LOOP
 # ═══════════════════════════════════════════════════════════════════════════════
 
+
+def validate_saber_coverage(model):
+    supported = set()
+    for module in model.modules():
+        if isinstance(module, (nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding)):
+            if getattr(module, "weight", None) is not None and module.weight.requires_grad:
+                supported.add(id(module.weight))
+            if getattr(module, "bias", None) is not None and module.bias.requires_grad:
+                supported.add(id(module.bias))
+
+    uncovered = [n for n, p in model.named_parameters() if p.requires_grad and id(p) not in supported]
+    if uncovered:
+        preview = ", ".join(uncovered[:8])
+        if len(uncovered) > 8:
+            preview += f", ... (+{len(uncovered) - 8} more)"
+        raise ValueError(f"Unsupported trainable params ({len(uncovered)}): {preview}")
+
+
+def build_optimizer(model, opt_name):
+    # Late import so the script does not fail if saber is not installed
+    # when only running adamw.
+    if opt_name == "adamw":
+        opt = torch.optim.AdamW(
+            [p for p in model.parameters() if p.requires_grad],
+            lr=ADAMW_LR,
+            weight_decay=ADAMW_WEIGHT_DECAY,
+        )
+        hp = {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY}
+        return opt, hp
+
+    from saber_optim_loader import load_saber_kfac
+    SaberKFAC = load_saber_kfac()
+
+    if opt_name == "saber":
+        validate_saber_coverage(model)
+        opt = SaberKFAC(
+            model,
+            lr=SABER_LR,
+            damping=SABER_DAMPING,
+            update_freq=SABER_UPDATE_FREQ,
+            momentum=SABER_MOMENTUM,
+            weight_decay=SABER_WEIGHT_DECAY,
+            warmup_steps=SABER_WARMUP_STEPS,
+            enable_bose=SABER_ENABLE_BOSE,
+            max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
+            trainable_only=True,
+            lora_only=False,
+        )
+        hp = {
+            "lr": SABER_LR,
+            "damping": SABER_DAMPING,
+            "update_freq": SABER_UPDATE_FREQ,
+            "momentum": SABER_MOMENTUM,
+            "weight_decay": SABER_WEIGHT_DECAY,
+            "warmup_steps": SABER_WARMUP_STEPS,
+            "enable_bose": SABER_ENABLE_BOSE,
+        }
+        return opt, hp
+
+    if opt_name == "kfac":
+        validate_saber_coverage(model)
+        opt = SaberKFAC(
+            model,
+            lr=KFAC_LR,
+            damping=KFAC_DAMPING,
+            update_freq=KFAC_UPDATE_FREQ,
+            momentum=KFAC_MOMENTUM,
+            weight_decay=KFAC_WEIGHT_DECAY,
+            warmup_steps=KFAC_WARMUP_STEPS,
+            enable_bose=False,
+            max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
+            trainable_only=True,
+            lora_only=False,
+        )
+        hp = {
+            "lr": KFAC_LR,
+            "damping": KFAC_DAMPING,
+            "update_freq": KFAC_UPDATE_FREQ,
+            "momentum": KFAC_MOMENTUM,
+            "weight_decay": KFAC_WEIGHT_DECAY,
+            "warmup_steps": KFAC_WARMUP_STEPS,
+            "enable_bose": False,
+        }
+        return opt, hp
+
+    raise ValueError(f"Unknown optimizer: {opt_name}")
+
 def run_training(model, train_loader, eval_data, processor,
                  optimizer, device, profiler):
     """
@@ -534,28 +651,31 @@ def run_training(model, train_loader, eval_data, processor,
 # PLOTTING
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def plot_results(metrics: dict):
-    epochs = range(1, len(metrics["val_metrics_per_epoch"]) + 1)
-    i2t_r1  = [m["i2t_r1"]  for m in metrics["val_metrics_per_epoch"]]
-    t2i_r1  = [m["t2i_r1"]  for m in metrics["val_metrics_per_epoch"]]
-    i2t_r10 = [m["i2t_r10"] for m in metrics["val_metrics_per_epoch"]]
-    t2i_r10 = [m["t2i_r10"] for m in metrics["val_metrics_per_epoch"]]
-
+def plot_results(results: dict):
     fig, (ax_loss, ax_recall) = plt.subplots(1, 2, figsize=(14, 5))
     fig.patch.set_facecolor("white")
 
-    if metrics["train_losses"]:
-        steps = range(1, len(metrics["train_losses"]) + 1)
-        ax_loss.plot(steps, metrics["train_losses"], color="#3498DB", linewidth=2.0)
+    for name, metrics in results.items():
+        color = OPTIMIZER_COLORS.get(name, "#888888")
+
+        train_losses = metrics.get("train_losses", [])
+        if train_losses:
+            steps = range(1, len(train_losses) + 1)
+            ax_loss.plot(steps, train_losses, color=color, linewidth=2.0, label=name.upper())
+
+        val_metrics = metrics.get("val_metrics_per_epoch", [])
+        if val_metrics:
+            epochs = range(1, len(val_metrics) + 1)
+            i2t_r1 = [m["i2t_r1"] for m in val_metrics]
+            t2i_r1 = [m["t2i_r1"] for m in val_metrics]
+            ax_recall.plot(epochs, i2t_r1, color=color, linewidth=2.0, marker="o", label=f"{name.upper()} I->T R@1")
+            ax_recall.plot(epochs, t2i_r1, color=color, linewidth=2.0, marker="s", linestyle="--", label=f"{name.upper()} T->I R@1")
+
     ax_loss.set_title("Training Loss (Contrastive)")
     ax_loss.set_xlabel("Log Step")
     ax_loss.set_ylabel("InfoNCE Loss")
 
-    ax_recall.plot(epochs, i2t_r1,  color="#3498DB", linewidth=2.0, marker="o", label="I→T R@1")
-    ax_recall.plot(epochs, t2i_r1,  color="#E74C3C", linewidth=2.0, marker="o", label="T→I R@1")
-    ax_recall.plot(epochs, i2t_r10, color="#3498DB", linewidth=2.0, marker="s", linestyle="--", label="I→T R@10")
-    ax_recall.plot(epochs, t2i_r10, color="#E74C3C", linewidth=2.0, marker="s", linestyle="--", label="T→I R@10")
-    ax_recall.set_title("Recall@K (Validation)")
+    ax_recall.set_title("Validation Recall@1")
     ax_recall.set_xlabel("Epoch")
     ax_recall.set_ylabel("Recall (%)")
 
@@ -563,13 +683,14 @@ def plot_results(metrics: dict):
         ax.grid(alpha=0.3)
         ax.minorticks_on()
         ax.grid(which="minor", alpha=0.15)
-        ax.legend()
+        if ax.lines:
+            ax.legend()
 
-    fig.suptitle("Flickr30k Retrieval: ViLT Fine-tuning (AdamW Baseline)", fontsize=14, fontweight="bold")
+    fig.suptitle("Flickr30k Retrieval: ViLT Optimizer Comparison", fontsize=14, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(SAVE_PLOT, dpi=200, bbox_inches="tight", facecolor="white")
     plt.close(fig)
-    print(f"\nPlot saved → {SAVE_PLOT}")
+    print(f"\nPlot saved -> {SAVE_PLOT}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -583,27 +704,27 @@ def parse_runtime_args():
 
 
 def main():
-    args    = parse_runtime_args()
+    args = parse_runtime_args()
     run_dir = prepare_run_dir("flickr_retrieval")
     print(f"Run directory: {run_dir}")
 
     global SAVE_PLOT, SAVE_METRICS
-    SAVE_PLOT    = str(run_dir / "flickr_retrieval_baseline.png")
+    SAVE_PLOT = str(run_dir / "flickr_retrieval_comparison.png")
     SAVE_METRICS = str(run_dir / "flickr_retrieval_metrics.json")
 
     torch.manual_seed(SEED)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(SEED)
 
-    device = torch.device(
-        "cuda" if torch.cuda.is_available() else "cpu"
-    ) if DEVICE == "auto" else torch.device(DEVICE)
+    if DEVICE == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(DEVICE)
     print(f"Device: {device}")
 
-    # ── Load dataset ────────────────────────────────────────────────────────────
-    print(f"Loading {DATASET_NAME}…")
+    print(f"Loading {DATASET_NAME}...")
     raw_train = load_dataset(DATASET_NAME, split="train")
-    raw_val   = load_dataset(DATASET_NAME, split="validation")
+    raw_val = load_dataset(DATASET_NAME, split="validation")
 
     if MAX_TRAIN_SAMPLES is not None:
         raw_train = raw_train.select(range(min(MAX_TRAIN_SAMPLES, len(raw_train))))
@@ -612,22 +733,18 @@ def main():
 
     print(f"Train images: {len(raw_train):,}  Val images: {len(raw_val):,}")
 
-    # ── Processor & model ───────────────────────────────────────────────────────
-    print(f"Loading {MODEL_CHECKPOINT}…")
+    print(f"Loading {MODEL_CHECKPOINT}...")
     processor = ViltProcessor.from_pretrained(MODEL_CHECKPOINT)
-    model     = ViltForImageAndTextRetrieval.from_pretrained(MODEL_CHECKPOINT).to(device)
+    base_model = ViltForImageAndTextRetrieval.from_pretrained(MODEL_CHECKPOINT).to(device)
 
-    total     = sum(p.numel() for p in model.parameters())
-    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total = sum(p.numel() for p in base_model.parameters())
+    trainable = sum(p.numel() for p in base_model.parameters() if p.requires_grad)
     print(f"Parameters: {total:,} total, {trainable:,} trainable")
 
-    # ── Datasets ─────────────────────────────────────────────────────────────────
-    print("Building datasets (expanding captions)…")
+    print("Building datasets (expanding captions)...")
     train_dataset = Flickr30kDataset(raw_train, processor)
-    eval_data     = Flickr30kEvalDataset(raw_val, processor)
-    print(f"Train pairs: {len(train_dataset):,}  "
-          f"Val images: {eval_data.n_images():,}  "
-          f"Val captions: {eval_data.n_captions():,}")
+    eval_data = Flickr30kEvalDataset(raw_val, processor)
+    print(f"Train pairs: {len(train_dataset):,}  Val images: {eval_data.n_images():,}  Val captions: {eval_data.n_captions():,}")
 
     loader_kw = dict(
         collate_fn=collate_fn,
@@ -642,48 +759,67 @@ def main():
         drop_last=True, **loader_kw
     )
 
-    # ── Optimizer ────────────────────────────────────────────────────────────────
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    results = {}
+    for opt_name in OPTIMIZERS_TO_RUN:
+        print("\n" + "=" * 60)
+        print(f"  Optimizer: {opt_name.upper()}")
+        print("=" * 60)
 
-    profile_this_run = (
-        args.enable_profiler
-        and should_profile_optimizer("adamw", args.profile_optimizer_names)
-    )
-    profiler = create_profiler_session(
-        enabled=profile_this_run,
-        device=device,
-        run_dir=run_dir,
-        label="adamw",
-        config_path=args.profiler_config,
-    )
-    profiler.attach_optimizer(optimizer)
+        torch.manual_seed(SEED)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(SEED)
 
-    print(f"\n{'=' * 60}")
-    print(f"  Dataset  : {DATASET_NAME}")
-    print(f"  Model    : {MODEL_CHECKPOINT}")
-    print(f"  Optimizer: AdamW (lr={LR}, wd={WEIGHT_DECAY})")
-    print(f"  Epochs   : {EPOCHS},  Batch: {BATCH_SIZE},  AMP: {MIXED_PRECISION}")
-    print(f"  Loss     : Symmetric InfoNCE (in-batch negatives)")
-    print(f"{'=' * 60}\n")
+        model = copy.deepcopy(base_model)
+        optimizer, hp = build_optimizer(model, opt_name)
 
-    # ── Train ─────────────────────────────────────────────────────────────────────
-    metrics = run_training(
-        model, train_loader, eval_data, processor, optimizer, device, profiler
-    )
-    profiler.finalize()
+        print("\n  Hyperparams:")
+        for k, v in sorted(hp.items()):
+            print(f"    {k}: {v}")
+        print()
 
-    # ── Report ────────────────────────────────────────────────────────────────────
-    print(f"\n{'=' * 60}")
-    for k in ["i2t_r1","i2t_r5","i2t_r10","t2i_r1","t2i_r5","t2i_r10"]:
-        print(f"  Final {k:12s}: {metrics.get('final_'+k, 0):.1f}%")
-    print(f"  Total Time    : {metrics['total_time']:.1f}s")
-    print(f"{'=' * 60}")
+        profile_this_run = args.enable_profiler and should_profile_optimizer(opt_name, args.profile_optimizer_names)
+        profiler = create_profiler_session(
+            enabled=profile_this_run,
+            device=device,
+            run_dir=run_dir,
+            label=opt_name,
+            config_path=args.profiler_config,
+        )
+        profiler.attach_optimizer(optimizer)
 
-    plot_results(metrics)
+        print(f"  Dataset: {DATASET_NAME}")
+        print(f"  Model: {MODEL_CHECKPOINT}")
+        print("  Loss : Symmetric InfoNCE (in-batch negatives)")
+
+        metrics = run_training(
+            model, train_loader, eval_data, processor, optimizer, device, profiler
+        )
+        profiler.finalize()
+        results[opt_name] = metrics
+
+        print(
+            f"\n[{opt_name}] I2T R@1 {metrics.get('final_i2t_r1', 0):.1f}% | "
+            f"T2I R@1 {metrics.get('final_t2i_r1', 0):.1f}% | Time {metrics['total_time']:.1f}s"
+        )
+
+        del model, optimizer
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    del base_model
+
+    print("\n" + "=" * 60)
+    print(f"  {'Optimizer':<10} {'I2T R@1':>10} {'T2I R@1':>10} {'Time':>10}")
+    print(f"  {'-' * 10} {'-' * 10} {'-' * 10} {'-' * 10}")
+    for name, m in results.items():
+        print(f"  {name:<10} {m.get('final_i2t_r1', 0):>9.1f}% {m.get('final_t2i_r1', 0):>9.1f}% {m['total_time']:>9.1f}s")
+    print("=" * 60)
+
+    plot_results(results)
 
     with open(SAVE_METRICS, "w") as f:
-        json.dump(metrics, f, indent=2)
-    print(f"Metrics saved → {SAVE_METRICS}")
+        json.dump(results, f, indent=2)
+    print(f"Metrics saved -> {SAVE_METRICS}")
 
 
 if __name__ == "__main__":
