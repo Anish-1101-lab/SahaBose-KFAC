@@ -1,4 +1,4 @@
-﻿import math
+import math
 
 import torch
 import torch.nn as nn
@@ -22,6 +22,12 @@ class SahaScheduler:
         return self.alpha_min + (self.alpha_max - self.alpha_min) * progress
 
 
+def _is_positional_embedding_module(layer: nn.Module) -> bool:
+    class_embedding = getattr(layer, "class_embedding", None)
+    position_embedding = getattr(layer, "position_embedding", None)
+    return isinstance(class_embedding, nn.Parameter) and isinstance(position_embedding, nn.Parameter)
+
+
 class KFACUtils:
     """Utilities for extracting and computing K-FAC Kronecker factors."""
 
@@ -33,6 +39,8 @@ class KFACUtils:
             return "conv2d"
         if isinstance(layer, nn.LayerNorm):
             return "layernorm"
+        if _is_positional_embedding_module(layer):
+            return "positional_embedding"
         if isinstance(layer, nn.Embedding):
             return "embedding"
         if isinstance(layer, nn.RNN):
@@ -109,6 +117,40 @@ class KFACUtils:
             counts = torch.bincount(idx_flat, minlength=layer.num_embeddings).to(g_flat.dtype)
             total = counts.sum().clamp(min=1.0)
             freq = counts / total
+            return freq, g_flat
+
+        if layer_type == "positional_embedding":
+            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
+            if g is None or not isinstance(g, torch.Tensor):
+                return None, None
+
+            if g.dim() < 2:
+                return None, None
+
+            hidden_dim = g.shape[-1]
+            g_flat = g.reshape(-1, hidden_dim)
+
+            class_embedding = getattr(layer, "class_embedding", None)
+            position_embedding = getattr(layer, "position_embedding", None)
+
+            def rows_for(param):
+                if not isinstance(param, torch.Tensor) or param.numel() == 0:
+                    return 0
+                if param.dim() == 0:
+                    return 1
+                if param.shape[-1] == hidden_dim:
+                    return int(param.numel() // hidden_dim)
+                if hidden_dim > 0 and param.numel() % hidden_dim == 0:
+                    return int(param.numel() // hidden_dim)
+                return 0
+
+            total_rows = rows_for(class_embedding) + rows_for(position_embedding)
+            if total_rows <= 0:
+                seq_len = g.shape[-2] if g.dim() >= 3 else 1
+                total_rows = int(seq_len)
+
+            freq = torch.ones(total_rows, device=g_flat.device, dtype=g_flat.dtype)
+            freq = freq / freq.sum().clamp(min=1.0)
             return freq, g_flat
 
         if layer_type == "rnn":

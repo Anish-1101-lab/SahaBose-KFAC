@@ -1,4 +1,4 @@
-﻿import torch
+import torch
 import torch.nn as nn
 
 from utils import KFACUtils, SahaScheduler
@@ -38,3 +38,24 @@ def test_linear_factor_extraction_and_covariance_shapes():
     assert a_cov.shape == (6, 6)
     assert g_cov.shape == (3, 3)
     assert g_diag.shape == (3,)
+
+
+def test_positional_embedding_layer_type_and_factors():
+    class TinyPositionalEmbeddings(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.class_embedding = nn.Parameter(torch.randn(1, 1, 8))
+            self.position_embedding = nn.Parameter(torch.randn(1, 4, 8))
+
+        def forward(self, x):
+            return x + self.position_embedding
+
+    layer = TinyPositionalEmbeddings()
+    assert KFACUtils.get_layer_type(layer) == "positional_embedding"
+
+    g = torch.randn(2, 5, 8)
+    a_raw, g_raw = KFACUtils.extract_factors(layer, (torch.randn(2, 5, 8),), (g,))
+
+    assert a_raw.shape == (5,)
+    assert g_raw.shape == (10, 8)
+    assert torch.isclose(a_raw.sum(), torch.tensor(1.0, dtype=a_raw.dtype, device=a_raw.device))

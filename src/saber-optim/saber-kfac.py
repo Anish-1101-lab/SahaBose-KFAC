@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 from pathlib import Path
 
 import torch
@@ -92,6 +92,14 @@ class SaberKFAC(optim.Optimizer):
                 getattr(module, "bias_hh_l0", None),
             ]
             return any(p is not None and p.requires_grad for p in params)
+
+        if layer_type == "positional_embedding":
+            class_embedding = getattr(module, "class_embedding", None)
+            position_embedding = getattr(module, "position_embedding", None)
+            return (
+                (class_embedding is not None and class_embedding.requires_grad)
+                or (position_embedding is not None and position_embedding.requires_grad)
+            )
 
         weight = getattr(module, "weight", None)
         bias = getattr(module, "bias", None)
@@ -192,7 +200,7 @@ class SaberKFAC(optim.Optimizer):
             else 1
         )
 
-        if layer_type == "embedding":
+        if layer_type in {"embedding", "positional_embedding"}:
             a_cov = a_raw
             g_cov = KFACUtils.compute_cov(g_raw)
             state["a_is_diag"] = True
@@ -378,6 +386,43 @@ class SaberKFAC(optim.Optimizer):
         self._apply_momentum_update(param, grad, group)
         updated_params.add(pid)
 
+
+    def _to_rows(self, grad):
+        if grad is None:
+            return None, 0, None
+        if grad.dim() == 0:
+            return grad.reshape(1, 1), 1, grad.shape
+        if grad.dim() == 1:
+            return grad.unsqueeze(0), 1, grad.shape
+
+        rows = int(grad.numel() // grad.shape[-1])
+        return grad.reshape(rows, grad.shape[-1]), rows, grad.shape
+
+    def _row_count_for_param(self, param):
+        if param is None:
+            return 0
+        if param.dim() <= 1:
+            return 1
+        if param.shape[-1] == 0:
+            return 0
+        return int(param.numel() // param.shape[-1])
+
+    def _slice_factor_rows(self, factor, start, length, is_diag):
+        if factor is None:
+            return None
+
+        if is_diag:
+            if factor.dim() != 1:
+                return factor
+            if factor.shape[0] >= start + length:
+                return factor[start:start + length]
+            return factor[:length]
+
+        if factor.dim() != 2:
+            return factor
+        if factor.shape[0] >= start + length:
+            return factor[start:start + length, start:start + length]
+        return factor[:length, :length]
     def step(self, closure=None):
         loss = None
         if closure is not None:
@@ -421,6 +466,50 @@ class SaberKFAC(optim.Optimizer):
                 self._apply_update_once(module.weight, precon_grad, group, updated_params)
                 continue
 
+
+            if layer_type == "positional_embedding":
+                row_offset = 0
+                params = [
+                    getattr(module, "class_embedding", None),
+                    getattr(module, "position_embedding", None),
+                ]
+
+                for param in params:
+                    expected_rows = self._row_count_for_param(param)
+                    if param is None:
+                        continue
+                    if param.grad is None:
+                        row_offset += expected_rows
+                        continue
+
+                    grad_rows, grad_row_count, orig_shape = self._to_rows(param.grad)
+                    if grad_rows is None or grad_row_count == 0:
+                        row_offset += expected_rows
+                        continue
+
+                    precon_rows = grad_rows
+                    try:
+                        if inv_a is not None:
+                            inv_a_eff = self._slice_factor_rows(
+                                inv_a,
+                                row_offset,
+                                grad_row_count,
+                                a_is_diag,
+                            )
+                            precon_rows = self._left_precondition(precon_rows, inv_a_eff, a_is_diag)
+                        if inv_g is not None:
+                            precon_rows = self._right_precondition(precon_rows, inv_g, g_is_diag)
+                    except RuntimeError:
+                        precon_rows = grad_rows
+
+                    self._apply_update_once(
+                        param,
+                        precon_rows.reshape(orig_shape),
+                        group,
+                        updated_params,
+                    )
+                    row_offset += expected_rows if expected_rows > 0 else grad_row_count
+                continue
             if layer_type == "mha":
                 w = getattr(module, "in_proj_weight", None)
                 if w is not None and w.grad is not None:

@@ -1,4 +1,4 @@
-﻿import abc
+import abc
 import sys
 from pathlib import Path
 
@@ -60,6 +60,26 @@ class EmbeddingLayerUpdater(BaseLayerUpdater):
     def handles(self, module):
         return isinstance(module, nn.Embedding)
 
+
+
+class PositionalEmbeddingLayerUpdater(BaseLayerUpdater):
+    def extract_factors(self, input, grad_output):
+        return KFACUtils.extract_factors(self.module, input, grad_output)
+
+    def precondition(self, grad, inv_a, inv_g, a_is_diag, g_is_diag, **kwargs):
+        precon = grad if grad.dim() > 1 else grad.unsqueeze(0)
+
+        if inv_a is not None:
+            precon = _left_multiply(precon, inv_a, a_is_diag)
+        if inv_g is not None:
+            precon = _right_multiply(precon, inv_g, g_is_diag)
+
+        return precon if grad.dim() > 1 else precon.squeeze(0)
+
+    def handles(self, module):
+        class_embedding = getattr(module, "class_embedding", None)
+        position_embedding = getattr(module, "position_embedding", None)
+        return isinstance(class_embedding, nn.Parameter) and isinstance(position_embedding, nn.Parameter)
 
 class Conv2dLayerUpdater(BaseLayerUpdater):
     def extract_factors(self, input, grad_output):

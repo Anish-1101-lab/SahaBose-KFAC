@@ -1,7 +1,13 @@
-﻿import torch
+import torch
 import torch.nn as nn
 
-from layers import Conv2dLayerUpdater, EmbeddingLayerUpdater, LayerNormUpdater, LinearLayerUpdater
+from layers import (
+    Conv2dLayerUpdater,
+    EmbeddingLayerUpdater,
+    LayerNormUpdater,
+    LinearLayerUpdater,
+    PositionalEmbeddingLayerUpdater,
+)
 
 
 def test_linear_layer_updater_extract_and_precondition_shape():
@@ -67,4 +73,21 @@ def test_layernorm_updater_precondition_shape():
 
     grad = torch.randn(8, 2)
     precon = updater.precondition(grad, inv_a, inv_g, a_is_diag=False, g_is_diag=False)
+    assert precon.shape == grad.shape
+
+
+def test_positional_embedding_layer_updater_precondition_shape():
+    class TinyPositionalEmbeddings(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.class_embedding = nn.Parameter(torch.randn(1, 1, 8))
+            self.position_embedding = nn.Parameter(torch.randn(1, 4, 8))
+
+    layer = TinyPositionalEmbeddings()
+    updater = PositionalEmbeddingLayerUpdater(layer)
+
+    grad = torch.randn(5, 8)
+    inv_a = torch.ones(5)
+    inv_g = torch.eye(8)
+    precon = updater.precondition(grad, inv_a, inv_g, a_is_diag=True, g_is_diag=False)
     assert precon.shape == grad.shape

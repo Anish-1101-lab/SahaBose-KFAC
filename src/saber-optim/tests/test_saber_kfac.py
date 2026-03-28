@@ -1,4 +1,4 @@
-﻿import torch
+import torch
 import torch.nn as nn
 
 
@@ -86,3 +86,54 @@ def test_saber_kfac_embedding_layernorm_tied_weights(saber_kfac_module):
     assert emb_state["g_factor"] is not None
     assert ln_state["a_factor"] is not None
     assert ln_state["g_factor"] is not None
+
+
+def test_saber_kfac_positional_embeddings_step(saber_kfac_module):
+    SaberKFAC = saber_kfac_module.SaberKFAC
+
+    class TinyVisionBackbone(nn.Module):
+        def __init__(self, seq_len=4, hidden=8):
+            super().__init__()
+            self.embeddings = TinyVisionEmbeddings(seq_len=seq_len, hidden=hidden)
+            self.head = nn.Linear(hidden, 2)
+
+        def forward(self, x):
+            x = self.embeddings(x)
+            return self.head(x.mean(dim=1))
+
+    class TinyVisionEmbeddings(nn.Module):
+        def __init__(self, seq_len=4, hidden=8):
+            super().__init__()
+            self.class_embedding = nn.Parameter(torch.randn(1, 1, hidden))
+            self.position_embedding = nn.Parameter(torch.randn(1, seq_len, hidden))
+
+        def forward(self, x):
+            bsz = x.size(0)
+            cls = self.class_embedding.expand(bsz, -1, -1)
+            pos = self.position_embedding.expand(bsz, -1, -1)
+            return torch.cat([cls, x + pos], dim=1)
+
+    model = TinyVisionBackbone()
+    optimizer = SaberKFAC(model, lr=0.01, update_freq=1, max_full_factor_dim=16)
+
+    x = torch.randn(3, 4, 8)
+    y = torch.randn(3, 2)
+
+    out = model(x)
+    loss = nn.MSELoss()(out, y)
+
+    optimizer.zero_grad()
+    loss.backward()
+
+    before_class = model.embeddings.class_embedding.detach().clone()
+    before_pos = model.embeddings.position_embedding.detach().clone()
+
+    optimizer.step()
+
+    assert optimizer.steps == 1
+    assert not torch.allclose(before_class, model.embeddings.class_embedding)
+    assert not torch.allclose(before_pos, model.embeddings.position_embedding)
+
+    emb_state = optimizer.module_states[model.embeddings]
+    assert emb_state["a_factor"] is not None
+    assert emb_state["g_factor"] is not None
