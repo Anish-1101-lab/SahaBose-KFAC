@@ -165,6 +165,36 @@ class CLIPRetrievalWrapper:
     # Feature extraction helpers
     # ------------------------------------------------------------------
 
+    def _coerce_feature_tensor(self, feats, modality: str) -> torch.Tensor:
+        """Converts various HF return types into a (B, D) feature tensor."""
+        if isinstance(feats, torch.Tensor):
+            return feats
+
+        # Some wrappers may return model output containers instead of tensors.
+        image_embeds = getattr(feats, "image_embeds", None)
+        if isinstance(image_embeds, torch.Tensor):
+            return image_embeds
+
+        text_embeds = getattr(feats, "text_embeds", None)
+        if isinstance(text_embeds, torch.Tensor):
+            return text_embeds
+
+        pooled = getattr(feats, "pooler_output", None)
+        if isinstance(pooled, torch.Tensor):
+            if modality == "image" and hasattr(self.model, "visual_projection"):
+                return self.model.visual_projection(pooled)
+            if modality == "text" and hasattr(self.model, "text_projection"):
+                return self.model.text_projection(pooled)
+            return pooled
+
+        if isinstance(feats, (tuple, list)) and len(feats) > 0 and isinstance(feats[0], torch.Tensor):
+            base = feats[0]
+            if base.dim() == 3:
+                base = base[:, 0, :]
+            return base
+
+        raise TypeError(f"Unsupported feature output type: {type(feats)!r}")
+
     def get_image_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
         """
         Runs the vision encoder and returns L2-normalised embeddings.
@@ -175,6 +205,7 @@ class CLIPRetrievalWrapper:
             (B, D) float tensor of unit-norm image embeddings.
         """
         feats = self.model.get_image_features(pixel_values=pixel_values)
+        feats = self._coerce_feature_tensor(feats, modality="image")
         return F.normalize(feats, dim=-1)
 
     def get_text_features(
@@ -195,6 +226,7 @@ class CLIPRetrievalWrapper:
             input_ids=input_ids,
             attention_mask=attention_mask,
         )
+        feats = self._coerce_feature_tensor(feats, modality="text")
         return F.normalize(feats, dim=-1)
 
     def score_matrix(
@@ -227,7 +259,7 @@ class CLIPRetrievalWrapper:
         text_feats  = self.get_text_features(input_ids, attention_mask)  # (N, D)
 
         # Clamp logit_scale to prevent temperature from blowing up.
-        # max value log(100) ≈ 4.6052 follows the original CLIP paper.
+        # max value log(100) â‰ˆ 4.6052 follows the original CLIP paper.
         logit_scale = self.model.logit_scale.exp().clamp(max=100.0)
 
         # (N, D) @ (D, N) -> (N, N), scaled by temperature
