@@ -167,6 +167,26 @@ class CLIPRetrievalWrapper:
 
     def _coerce_feature_tensor(self, feats, modality: str) -> torch.Tensor:
         """Converts various HF return types into a (B, D) feature tensor."""
+
+        def maybe_project(pooled: torch.Tensor) -> torch.Tensor:
+            proj_name = "visual_projection" if modality == "image" else "text_projection"
+            proj = getattr(self.model, proj_name, None)
+            if proj is None:
+                return pooled
+
+            in_dim = getattr(proj, "in_features", None)
+            out_dim = getattr(proj, "out_features", None)
+            feat_dim = pooled.shape[-1]
+
+            # Project only when tensor is in the encoder hidden space.
+            if in_dim is not None and feat_dim == in_dim:
+                return proj(pooled)
+
+            # Already projected (or unknown) -> keep as-is.
+            if out_dim is not None and feat_dim == out_dim:
+                return pooled
+            return pooled
+
         if isinstance(feats, torch.Tensor):
             return feats
 
@@ -181,19 +201,42 @@ class CLIPRetrievalWrapper:
 
         pooled = getattr(feats, "pooler_output", None)
         if isinstance(pooled, torch.Tensor):
-            if modality == "image" and hasattr(self.model, "visual_projection"):
-                return self.model.visual_projection(pooled)
-            if modality == "text" and hasattr(self.model, "text_projection"):
-                return self.model.text_projection(pooled)
-            return pooled
+            return maybe_project(pooled)
+
+        hidden = getattr(feats, "last_hidden_state", None)
+        if isinstance(hidden, torch.Tensor):
+            if hidden.dim() == 3:
+                hidden = hidden[:, 0, :]
+            return maybe_project(hidden)
 
         if isinstance(feats, (tuple, list)) and len(feats) > 0 and isinstance(feats[0], torch.Tensor):
             base = feats[0]
             if base.dim() == 3:
                 base = base[:, 0, :]
-            return base
+            return maybe_project(base)
 
         raise TypeError(f"Unsupported feature output type: {type(feats)!r}")
+
+    def _project_if_needed(self, pooled: torch.Tensor, modality: str) -> torch.Tensor:
+        """
+        Applies CLIP projection only when features are in encoder hidden size.
+
+        Prevents double projection when tensors are already in projection space.
+        """
+        proj_name = "visual_projection" if modality == "image" else "text_projection"
+        proj = getattr(self.model, proj_name, None)
+        if proj is None:
+            return pooled
+
+        in_dim = getattr(proj, "in_features", None)
+        out_dim = getattr(proj, "out_features", None)
+        feat_dim = pooled.shape[-1]
+
+        if in_dim is not None and feat_dim == in_dim:
+            return proj(pooled)
+        if out_dim is not None and feat_dim == out_dim:
+            return pooled
+        return pooled
 
     def get_image_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
         """
@@ -204,8 +247,14 @@ class CLIPRetrievalWrapper:
         Returns:
             (B, D) float tensor of unit-norm image embeddings.
         """
-        feats = self.model.get_image_features(pixel_values=pixel_values)
-        feats = self._coerce_feature_tensor(feats, modality="image")
+        vision_out = self.model.vision_model(
+            pixel_values=pixel_values,
+            return_dict=True,
+        )
+        pooled = vision_out.pooler_output
+        if pooled is None:
+            pooled = vision_out.last_hidden_state[:, 0, :]
+        feats = self._project_if_needed(pooled, modality="image")
         return F.normalize(feats, dim=-1)
 
     def get_text_features(
@@ -222,11 +271,15 @@ class CLIPRetrievalWrapper:
         Returns:
             (B, D) float tensor of unit-norm text embeddings.
         """
-        feats = self.model.get_text_features(
+        text_out = self.model.text_model(
             input_ids=input_ids,
             attention_mask=attention_mask,
+            return_dict=True,
         )
-        feats = self._coerce_feature_tensor(feats, modality="text")
+        pooled = text_out.pooler_output
+        if pooled is None:
+            pooled = text_out.last_hidden_state[:, -1, :]
+        feats = self._project_if_needed(pooled, modality="text")
         return F.normalize(feats, dim=-1)
 
     def score_matrix(
@@ -259,7 +312,7 @@ class CLIPRetrievalWrapper:
         text_feats  = self.get_text_features(input_ids, attention_mask)  # (N, D)
 
         # Clamp logit_scale to prevent temperature from blowing up.
-        # max value log(100) â‰ˆ 4.6052 follows the original CLIP paper.
+        # max value log(100) ~= 4.6052 follows the original CLIP paper.
         logit_scale = self.model.logit_scale.exp().clamp(max=100.0)
 
         # (N, D) @ (D, N) -> (N, N), scaled by temperature
@@ -990,3 +1043,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
