@@ -31,6 +31,8 @@ from transformers import (
     TrainerCallback,
 )
 
+from squad_clm_data import format_squad_for_clm
+
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 # ==============================================================================
@@ -781,16 +783,6 @@ class MemoryTrackingCallback(TrainerCallback):
             mem = torch.mps.current_allocated_memory() / (1024 ** 2)
             if mem > self.peak_memory:
                  self.peak_memory = mem
-
-def format_squad_for_clm(examples, tokenizer, max_length: int = 128):
-    texts = []
-    for ctx, q, a in zip(examples["context"], examples["question"], examples["answers"]):
-        ans = a["text"][0] if len(a["text"]) > 0 else "Unknown"
-        text = f"Context: {ctx[:200]}\nQuestion: {q}\nAnswer: {ans}"
-        texts.append(text)
-
-    tokenized = tokenizer(texts, truncation=True, max_length=max_length, padding=False)
-    return tokenized
 
 def get_optimizer(opt_name, model, args):
     if opt_name == "AdamW":
