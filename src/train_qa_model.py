@@ -51,9 +51,9 @@ from train_script_utils import parse_runtime_args_with_profiler, plot_two_panel_
 # CONFIG
 # ═══════════════════════════════════════════════════════════════════════════
 # Options: adamw, saber
-OPTIMIZERS_TO_RUN = ["adamw"]
+OPTIMIZERS_TO_RUN = ["saber"]
 
-MODEL_NAME = "meta-llama/Llama-3.1-8B-Instruct"
+MODEL_NAME = "Qwen/Qwen2.5-0.5B-Instruct"
 
 USE_LORA = True
 LORA_RANK = 16
@@ -369,7 +369,6 @@ def run_training_trainer(
         args=training_args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
-        tokenizer=tokenizer,
         data_collator=data_collator,
         callbacks=callbacks,
         optimizers=optimizers,
