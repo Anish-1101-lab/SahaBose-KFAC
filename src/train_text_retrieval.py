@@ -690,15 +690,17 @@ class CLIPTrainer(Trainer):
         self,
         *args,
         wrapper: CLIPRetrievalWrapper,
-        eval_data: Flickr30kEvalDataset,
         opt_name: str,
         use_amp: bool,
         amp_dtype,
         grad_norms: list,
+        eval_data: Optional[Flickr30kEvalDataset] = None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self.wrapper = wrapper
+        if eval_data is None and isinstance(self.eval_dataset, Flickr30kEvalDataset):
+            eval_data = self.eval_dataset
         self.eval_data = eval_data
         self.opt_name = opt_name
         self.use_amp = use_amp
@@ -865,6 +867,12 @@ class CLIPTrainer(Trainer):
             dict of metrics with "eval_" prefix, e.g.:
             {"eval_i2t_r1": 62.5, "eval_t2i_r1": 48.0, ...}
         """
+        if self.eval_data is None:
+            raise ValueError(
+                "CLIPTrainer.evaluate requires eval_data (Flickr30kEvalDataset). "
+                "Pass eval_data=... when constructing CLIPTrainer."
+            )
+
         metrics = run_recall_eval(
             self.wrapper,
             self.eval_data,
@@ -1257,6 +1265,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 
