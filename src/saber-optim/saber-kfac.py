@@ -1,4 +1,4 @@
-import sys
+﻿import sys
 from pathlib import Path
 
 import torch
@@ -131,7 +131,8 @@ class SaberKFAC(optim.Optimizer):
                 "spatial_size": 1,
             }
             module.register_forward_hook(self._save_input)
-            module.register_full_backward_hook(self._save_grad_output)
+            if layer_type not in {"embedding", "positional_embedding"}:
+                module.register_full_backward_hook(self._save_grad_output)
 
         if self.debug_registration:
             self._print_registration_summary()
@@ -150,6 +151,18 @@ class SaberKFAC(optim.Optimizer):
             if isinstance(a, torch.Tensor):
                 a = a.detach()
             self.module_states[module]["last_input"] = (a,)
+
+            # Avoid module backward hooks for embedding-style layers because
+            # some models do in-place ops on their outputs (e.g., x += pos),
+            # which conflicts with BackwardHookFunction views.
+            layer_type = self.module_states[module]["layer_type"]
+            if layer_type in {"embedding", "positional_embedding"}:
+                out = output[0] if isinstance(output, tuple) else output
+                if isinstance(out, torch.Tensor) and out.requires_grad:
+                    def _capture_grad(grad, m=module, opt=self):
+                        if m in opt.module_states and opt.steps % opt.update_freq == 0:
+                            opt.module_states[m]["last_grad_output"] = (grad.detach(),)
+                    out.register_hook(_capture_grad)
 
     def _save_grad_output(self, module, grad_input, grad_output):
         if module in self.module_states and self.steps % self.update_freq == 0:
@@ -242,7 +255,17 @@ class SaberKFAC(optim.Optimizer):
             and self.steps % self.diagnostics_interval == 0
         )
 
-    def _compute_diagnostics(self, evals, lambda_t, assume_sorted=False):
+    def _compute_k_star(self, eigenvalues, mass_target):
+        sorted_vals, _ = torch.sort(eigenvalues, descending=True)
+        total_mass = sorted_vals.sum()
+        p = sorted_vals / (total_mass + 1e-10)
+        cumulative_mass = torch.cumsum(p, dim=0)
+        mask = cumulative_mass >= mass_target
+        if mask.any():
+            return int((mask.nonzero(as_tuple=True)[0][0]).item() + 1)
+        return int(len(eigenvalues))
+
+    def _compute_diagnostics(self, evals, lambda_t, assume_sorted=False, k_star=None):
         if not self._should_collect_diagnostics():
             return None
 
@@ -265,6 +288,7 @@ class SaberKFAC(optim.Optimizer):
             "log_det": float(log_det_t.item()),
             "kappa": float(kappa_t.item()),
             "reff": float(reff_t.item()),
+            "k_star": int(k_star) if k_star is not None else None,
         }
         self.diagnostics_history.append(diagnostics)
         if len(self.diagnostics_history) > self.max_diagnostics_history:
@@ -282,10 +306,13 @@ class SaberKFAC(optim.Optimizer):
     def _invert_diagonal_factor(self, factor, group):
         evals = factor.float().clamp(min=1e-8)
 
-        self._compute_diagnostics(evals, group["damping"], assume_sorted=False)
 
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
+        k_star = None
+        if self.enable_bose:
+            k_star = self._compute_k_star(evals_annealed, group["mass_target"])
+        self._compute_diagnostics(evals, group["damping"], assume_sorted=False, k_star=k_star)
 
         if self.enable_bose:
             weights_sorted, indices = bose_operator(
@@ -321,7 +348,6 @@ class SaberKFAC(optim.Optimizer):
                 evecs = evecs_cpu.to(factor_fp32.device)
 
             evals = evals.clamp(min=1e-8)
-            self._compute_diagnostics(evals, group["damping"], assume_sorted=True)
 
             if (
                 self.capture_spectral_gains
@@ -338,6 +364,10 @@ class SaberKFAC(optim.Optimizer):
 
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
+        k_star = None
+        if self.enable_bose:
+            k_star = self._compute_k_star(evals_annealed, group["mass_target"])
+        self._compute_diagnostics(evals, group["damping"], assume_sorted=True, k_star=k_star)
 
         if self.enable_bose:
             weights_sorted, indices = bose_operator(
@@ -637,3 +667,4 @@ class SaberKFAC(optim.Optimizer):
             buf.mul_(group["momentum"]).add_(grad)
 
         param.data.add_(buf, alpha=-group["lr"])
+

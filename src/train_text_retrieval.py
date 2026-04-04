@@ -1,5 +1,5 @@
-"""
-Text-Image Retrieval: CLIP on Flickr30k  —  HuggingFace Trainer API
+﻿"""
+Text-Image Retrieval: CLIP on Flickr30k  â€”  HuggingFace Trainer API
 =====================================================================
 Fine-tunes CLIP (openai/clip-vit-base-patch32) on Flickr30k for bidirectional
 image-text retrieval using in-batch contrastive (InfoNCE) learning.
@@ -21,7 +21,7 @@ logging, checkpointing, and the train/eval loop. We customise three hooks:
        build SaberKFAC ourselves and assign it to self.optimizer. Trainer then
        uses whatever is in self.optimizer from this point on.
        Note: we pass lr_scheduler_type="constant" in TrainingArguments so
-       Trainer creates a no-op scheduler — SABER handles its own warmup
+       Trainer creates a no-op scheduler â€” SABER handles its own warmup
        internally via SahaScheduler.
 
   3. CLIPTrainer.evaluate(eval_dataset, ignore_keys, metric_key_prefix)
@@ -29,7 +29,7 @@ logging, checkpointing, and the train/eval loop. We customise three hooks:
        compatible with compute_metrics(EvalPrediction). Our Recall@K eval needs
        the full image+caption corpus and a score matrix, which doesn't fit that
        model. We override evaluate() entirely and run our own dual-encoder eval,
-       returning {"eval_i2t_r1": ..., "eval_t2i_r1": ..., ...} — Trainer
+       returning {"eval_i2t_r1": ..., "eval_t2i_r1": ..., ...} â€” Trainer
        requires the "eval_" prefix on all returned metric keys.
 
 Architecture overview
@@ -42,7 +42,7 @@ Loss: symmetric InfoNCE on the diagonal of the score matrix.
 
 CLIP text pooling:
   CLIP pools at the [EOS] token (argmax of input_ids), not the last position.
-  When padded to max_length=77, [:, -1, :] gives a padding embedding — wrong.
+  When padded to max_length=77, [:, -1, :] gives a padding embedding â€” wrong.
   pooler_output handles this correctly; our fallback mirrors the argmax logic.
 
 logit_scale clamping:
@@ -50,7 +50,7 @@ logit_scale clamping:
   matching the original CLIP training setup to prevent temperature blow-up.
 
 SABER-KFAC compatibility:
-  CLIP uses nn.Linear, nn.LayerNorm, nn.Embedding, nn.Conv2d — all natively
+  CLIP uses nn.Linear, nn.LayerNorm, nn.Embedding, nn.Conv2d â€” all natively
   handled by SaberKFAC. Params outside the registry (class_embedding,
   logit_scale) fall through to the vanilla SGD momentum fallback in step().
 
@@ -61,6 +61,7 @@ Requires: torch, transformers, datasets, Pillow, matplotlib
 
 import argparse
 import copy
+import inspect
 import json
 import os
 import time
@@ -73,68 +74,74 @@ import torch.nn.functional as F
 from datasets import load_dataset
 from torch.utils.data import DataLoader, Dataset
 from transformers import (
-    CLIPProcessor, CLIPModel,
-    Trainer, TrainingArguments,
+    CLIPModel,
+    CLIPProcessor,
+    Trainer,
+    TrainingArguments,
 )
 
-from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
+from profiler_toolbox import (
+    add_profiler_cli_args,
+    create_profiler_session,
+    should_profile_optimizer,
+)
 from run_utils import prepare_run_dir
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-CLIP_CHECKPOINT  = "openai/clip-vit-base-patch32"
+CLIP_CHECKPOINT = "openai/clip-vit-base-patch32"
 
-DATASET_NAME       = "AnyModal/flickr30k"
-MAX_TRAIN_SAMPLES  = 1000
-MAX_VAL_SAMPLES    = 200
+DATASET_NAME = "AnyModal/flickr30k"
+MAX_TRAIN_SAMPLES = 1000
+MAX_VAL_SAMPLES = 200
 CAPTIONS_PER_IMAGE = 5
-CAPTION_FIELD      = "original_alt_text"
+CAPTION_FIELD = "original_alt_text"
 
-EPOCHS          = 1
-BATCH_SIZE      = 16
+EPOCHS = 1
+BATCH_SIZE = 16
 EVAL_BATCH_SIZE = 64
-MIXED_PRECISION = "bf16"    # "none" | "bf16" | "fp16"
-LOG_INTERVAL    = 2         # log every N optimizer steps
+MIXED_PRECISION = "bf16"  # "none" | "bf16" | "fp16"
+LOG_INTERVAL = 2  # log every N optimizer steps
 
-OPTIMIZERS_TO_RUN = ["adamw", "saber"]
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac"]
 
-# AdamW — passed through TrainingArguments
-ADAMW_LR           = 5e-5
+# AdamW â€” passed through TrainingArguments
+ADAMW_LR = 5e-5
 ADAMW_WEIGHT_DECAY = 0.01
 
-# SABER-KFAC — built in create_optimizer(), bypasses TrainingArguments lr
-SABER_LR                  = 2e-4
-SABER_DAMPING             = 0.4
-SABER_UPDATE_FREQ         = 50
-SABER_MOMENTUM            = 0.7
-SABER_WEIGHT_DECAY        = 0.1
-SABER_WARMUP_STEPS        = 50
-SABER_MAX_FULL_FACTOR_DIM = 512
-SABER_ENABLE_BOSE         = True
+# SABER-KFAC â€” built in create_optimizer(), bypasses TrainingArguments lr
+SABER_LR = 5e-5
+SABER_DAMPING = 0.4
+SABER_UPDATE_FREQ = 50
+SABER_MOMENTUM = 0.7
+SABER_WEIGHT_DECAY = 0.1
+SABER_WARMUP_STEPS = 50
+SABER_MAX_FULL_FACTOR_DIM = 1024
+SABER_ENABLE_BOSE = True
 
 # Vanilla KFAC (SABER with bose disabled)
-KFAC_LR                   = 5e-5
-KFAC_DAMPING              = 0.1
-KFAC_UPDATE_FREQ          = 50
-KFAC_MOMENTUM             = 0.9
-KFAC_WEIGHT_DECAY         = 0.01
-KFAC_WARMUP_STEPS         = 200
-KFAC_MAX_FULL_FACTOR_DIM  = 2048
+KFAC_LR = 5e-5
+KFAC_DAMPING = 0.4
+KFAC_UPDATE_FREQ = 50
+KFAC_MOMENTUM = 0.7
+KFAC_WEIGHT_DECAY = 0.1
+KFAC_WARMUP_STEPS = 200
+KFAC_MAX_FULL_FACTOR_DIM = 1024
 
-NUM_WORKERS     = min(4, os.cpu_count() or 1)
+NUM_WORKERS = min(4, os.cpu_count() or 1)
 PREFETCH_FACTOR = 2
-PIN_MEMORY      = True
+PIN_MEMORY = True
 
-SEED         = 1
-DEVICE       = "auto"
-SAVE_PLOT    = "flickr_clip_comparison.png"
+SEED = 1
+DEVICE = "auto"
+SAVE_PLOT = "flickr_clip_comparison.png"
 SAVE_METRICS = "flickr_clip_metrics.json"
 
 OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
-    "kfac":  "#F39C12",
+    "kfac": "#F39C12",
     "saber": "#2ECC71",
 }
 
@@ -142,6 +149,7 @@ OPTIMIZER_COLORS = {
 # ---------------------------------------------------------------------------
 # Grad norm utility
 # ---------------------------------------------------------------------------
+
 
 def compute_grad_norm(model: nn.Module) -> float:
     """
@@ -162,7 +170,96 @@ def compute_grad_norm(model: nn.Module) -> float:
     for p in model.parameters():
         if p.grad is not None:
             total_sq += p.grad.detach().float().norm(2).item() ** 2
-    return total_sq ** 0.5
+    return total_sq**0.5
+
+
+def _mean_or_none(values):
+    values = [float(v) for v in values if v is not None]
+    if not values:
+        return None
+    return sum(values) / len(values)
+
+
+def summarize_optimizer_diagnostics(optimizer) -> dict:
+    history = getattr(optimizer, "diagnostics_history", None)
+    if not history:
+        return {
+            "diagnostics_count": 0,
+            "mean_kappa": None,
+            "mean_k_star": None,
+            "mean_log_det": None,
+        }
+
+    return {
+        "diagnostics_count": len(history),
+        "mean_kappa": _mean_or_none([d.get("kappa") for d in history]),
+        "mean_k_star": _mean_or_none([d.get("k_star") for d in history]),
+        "mean_log_det": _mean_or_none([d.get("log_det") for d in history]),
+    }
+
+
+# ---------------------------------------------------------------------------
+# VRAM tracking helpers
+# ---------------------------------------------------------------------------
+
+
+def _bytes_to_mb(n_bytes: Optional[int]) -> Optional[float]:
+    if n_bytes is None:
+        return None
+    return float(n_bytes) / (1024.0 ** 2)
+
+
+def reset_vram_tracking(device: torch.device) -> str:
+    """
+    Resets peak VRAM counters for the active device backend.
+
+    Returns:
+        "cuda", "mps", or "none"
+    """
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats(device)
+        return "cuda"
+
+    if device.type == "mps" and torch.backends.mps.is_available():
+        # MPS exposes current memory counters, but not peak-reset semantics.
+        return "mps"
+
+    return "none"
+
+
+def snapshot_vram_mb(device: torch.device, backend: str) -> dict:
+    """
+    Returns current/peak VRAM stats in MB for the selected backend.
+    Values unavailable on a backend are returned as None.
+    """
+    if backend == "cuda":
+        return {
+            "current_allocated_mb": _bytes_to_mb(torch.cuda.memory_allocated(device)),
+            "current_reserved_mb": _bytes_to_mb(torch.cuda.memory_reserved(device)),
+            "peak_allocated_mb": _bytes_to_mb(torch.cuda.max_memory_allocated(device)),
+            "peak_reserved_mb": _bytes_to_mb(torch.cuda.max_memory_reserved(device)),
+        }
+
+    if backend == "mps":
+        current_allocated = None
+        driver_allocated = None
+        if hasattr(torch.mps, "current_allocated_memory"):
+            current_allocated = torch.mps.current_allocated_memory()
+        if hasattr(torch.mps, "driver_allocated_memory"):
+            driver_allocated = torch.mps.driver_allocated_memory()
+        return {
+            "current_allocated_mb": _bytes_to_mb(current_allocated),
+            "current_reserved_mb": _bytes_to_mb(driver_allocated),
+            "peak_allocated_mb": None,
+            "peak_reserved_mb": None,
+        }
+
+    return {
+        "current_allocated_mb": None,
+        "current_reserved_mb": None,
+        "peak_allocated_mb": None,
+        "peak_reserved_mb": None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -182,10 +279,12 @@ class CLIPRetrievalWrapper:
         S[i,j]      = dot(img_i, txt_j) * exp(logit_scale)          # (N, N)
     """
 
-    def __init__(self, model: CLIPModel, processor: CLIPProcessor, device: torch.device):
-        self.model     = model
+    def __init__(
+        self, model: CLIPModel, processor: CLIPProcessor, device: torch.device
+    ):
+        self.model = model
         self.processor = processor
-        self.device    = device
+        self.device = device
 
     def _project_if_needed(self, pooled: torch.Tensor, modality: str) -> torch.Tensor:
         """
@@ -203,17 +302,19 @@ class CLIPRetrievalWrapper:
             (B, proj_dim) tensor
         """
         proj_name = "visual_projection" if modality == "image" else "text_projection"
-        proj      = getattr(self.model, proj_name, None)
+        proj = getattr(self.model, proj_name, None)
         if proj is None:
             return pooled
 
-        in_dim   = getattr(proj, "in_features",  None)
-        out_dim  = getattr(proj, "out_features", None)
+        in_dim = getattr(proj, "in_features", None)
+        out_dim = getattr(proj, "out_features", None)
         feat_dim = pooled.shape[-1]
 
-        if in_dim  is not None and feat_dim == in_dim:  return proj(pooled)
-        if out_dim is not None and feat_dim == out_dim: return pooled
-        return pooled  # unknown shape — pass through
+        if in_dim is not None and feat_dim == in_dim:
+            return proj(pooled)
+        if out_dim is not None and feat_dim == out_dim:
+            return pooled
+        return pooled  # unknown shape â€” pass through
 
     def get_image_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
         """
@@ -227,23 +328,23 @@ class CLIPRetrievalWrapper:
         Returns:
             (B, D) L2-normalised image embeddings
         """
-        out    = self.model.vision_model(pixel_values=pixel_values, return_dict=True)
+        out = self.model.vision_model(pixel_values=pixel_values, return_dict=True)
         pooled = out.pooler_output
         if pooled is None:
-            pooled = out.last_hidden_state[:, 0, :]   # CLS always at index 0
+            pooled = out.last_hidden_state[:, 0, :]  # CLS always at index 0
         feats = self._project_if_needed(pooled, "image")
         return F.normalize(feats, dim=-1)
 
     def get_text_features(
         self,
-        input_ids:      torch.Tensor,
+        input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
     ) -> torch.Tensor:
         """
         Encodes text via CLIP's text encoder.
 
         CLIP pools at the [EOS] token position, identified as argmax(input_ids)
-        — NOT at [:, -1, :], which is a padding token when max_length padding
+        â€” NOT at [:, -1, :], which is a padding token when max_length padding
         is used. pooler_output handles this correctly; the fallback mirrors it.
 
         Args:
@@ -252,22 +353,22 @@ class CLIPRetrievalWrapper:
         Returns:
             (B, D) L2-normalised text embeddings
         """
-        out    = self.model.text_model(
+        out = self.model.text_model(
             input_ids=input_ids, attention_mask=attention_mask, return_dict=True
         )
         pooled = out.pooler_output
         if pooled is None:
             # EOS token sits at the position of the highest token id value
-            eos_pos = input_ids.argmax(dim=-1)                         # (B,)
-            b_idx   = torch.arange(input_ids.shape[0], device=input_ids.device)
-            pooled  = out.last_hidden_state[b_idx, eos_pos, :]         # (B, H)
+            eos_pos = input_ids.argmax(dim=-1)  # (B,)
+            b_idx = torch.arange(input_ids.shape[0], device=input_ids.device)
+            pooled = out.last_hidden_state[b_idx, eos_pos, :]  # (B, H)
         feats = self._project_if_needed(pooled, "text")
         return F.normalize(feats, dim=-1)
 
     def score_matrix(
         self,
-        pixel_values:   torch.Tensor,
-        input_ids:      torch.Tensor,
+        pixel_values: torch.Tensor,
+        input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
     ) -> torch.Tensor:
         """
@@ -285,9 +386,9 @@ class CLIPRetrievalWrapper:
         Returns:
             (N, N) float32 score matrix
         """
-        img_f   = self.get_image_features(pixel_values)
-        txt_f   = self.get_text_features(input_ids, attention_mask)
-        scale   = self.model.logit_scale.exp().clamp(max=100.0)
+        img_f = self.get_image_features(pixel_values)
+        txt_f = self.get_text_features(input_ids, attention_mask)
+        scale = self.model.logit_scale.exp().clamp(max=100.0)
         return scale * (img_f @ txt_f.T)
 
     def encode_images(self, images) -> torch.Tensor:
@@ -298,8 +399,11 @@ class CLIPRetrievalWrapper:
     def encode_texts(self, texts) -> torch.Tensor:
         """Processes string list through processor + encoder."""
         enc = self.processor(
-            text=texts, padding=True, truncation=True,
-            max_length=77, return_tensors="pt",
+            text=texts,
+            padding=True,
+            truncation=True,
+            max_length=77,
+            return_tensors="pt",
         )
         return self.get_text_features(
             enc["input_ids"].to(self.device),
@@ -310,6 +414,7 @@ class CLIPRetrievalWrapper:
 # ---------------------------------------------------------------------------
 # Datasets
 # ---------------------------------------------------------------------------
+
 
 class Flickr30kDataset(Dataset):
     """
@@ -329,7 +434,7 @@ class Flickr30kDataset(Dataset):
         self.processor = processor
         self.pairs: list[tuple] = []
         for item in hf_dataset:
-            img      = item["image"].convert("RGB")
+            img = item["image"].convert("RGB")
             captions = item[CAPTION_FIELD]
             if isinstance(captions, str):
                 captions = [captions]
@@ -342,9 +447,12 @@ class Flickr30kDataset(Dataset):
     def __getitem__(self, idx):
         image, caption = self.pairs[idx]
         enc = self.processor(
-            images=image, text=caption,
-            padding="max_length", truncation=True,
-            max_length=77, return_tensors="pt",
+            images=image,
+            text=caption,
+            padding="max_length",
+            truncation=True,
+            max_length=77,
+            return_tensors="pt",
         )
         return {k: v.squeeze(0) for k, v in enc.items()}
 
@@ -352,7 +460,7 @@ class Flickr30kDataset(Dataset):
 class Flickr30kEvalDataset:
     """
     Holds images and captions separately for Recall@K evaluation.
-    Not a torch.Dataset — it's used by our custom evaluate() directly.
+    Not a torch.Dataset â€” it's used by our custom evaluate() directly.
 
     Stores:
         images    : list[PIL.Image]  (N_images)
@@ -361,15 +469,15 @@ class Flickr30kEvalDataset:
     """
 
     def __init__(self, hf_dataset):
-        self.images:   list = []
+        self.images: list = []
         self.captions: list[str] = []
         self.img2caps: dict[int, list[int]] = {}
 
         for item in hf_dataset:
-            img_idx     = len(self.images)
+            img_idx = len(self.images)
             self.images.append(item["image"].convert("RGB"))
             cap_indices = []
-            captions    = item[CAPTION_FIELD]
+            captions = item[CAPTION_FIELD]
             if isinstance(captions, str):
                 captions = [captions]
             for cap in captions[:CAPTIONS_PER_IMAGE]:
@@ -377,13 +485,17 @@ class Flickr30kEvalDataset:
                 self.captions.append(cap)
             self.img2caps[img_idx] = cap_indices
 
-    def n_images(self):   return len(self.images)
-    def n_captions(self): return len(self.captions)
+    def n_images(self):
+        return len(self.images)
+
+    def n_captions(self):
+        return len(self.captions)
 
 
 # ---------------------------------------------------------------------------
 # Collation
 # ---------------------------------------------------------------------------
+
 
 def collate_fn_clip(batch: list[dict]) -> dict:
     """
@@ -399,6 +511,7 @@ def collate_fn_clip(batch: list[dict]) -> dict:
 # ---------------------------------------------------------------------------
 # InfoNCE loss
 # ---------------------------------------------------------------------------
+
 
 def contrastive_loss(scores: torch.Tensor) -> torch.Tensor:
     """
@@ -417,7 +530,7 @@ def contrastive_loss(scores: torch.Tensor) -> torch.Tensor:
     Returns:
         Scalar loss.
     """
-    N       = scores.size(0)
+    N = scores.size(0)
     targets = torch.arange(N, device=scores.device)
     return 0.5 * (F.cross_entropy(scores, targets) + F.cross_entropy(scores.T, targets))
 
@@ -426,12 +539,13 @@ def contrastive_loss(scores: torch.Tensor) -> torch.Tensor:
 # Recall@K evaluation  (shared by CLIPTrainer.evaluate)
 # ---------------------------------------------------------------------------
 
+
 @torch.no_grad()
 def run_recall_eval(
-    wrapper:   CLIPRetrievalWrapper,
+    wrapper: CLIPRetrievalWrapper,
     eval_data: Flickr30kEvalDataset,
-    device:    torch.device,
-    use_amp:   bool,
+    device: torch.device,
+    use_amp: bool,
     amp_dtype,
 ) -> dict:
     """
@@ -446,31 +560,35 @@ def run_recall_eval(
       5. Text->Image R@K: for each caption, rank images by S[:,j]; hit if the
          source image (j // CAPTIONS_PER_IMAGE) appears in top K.
 
-    Returns flat dict — Trainer requires the "eval_" prefix on all keys.
+    Returns flat dict â€” Trainer requires the "eval_" prefix on all keys.
     """
     wrapper.model.eval()
     N_img = eval_data.n_images()
     N_cap = eval_data.n_captions()
 
     print(f"  Encoding {N_img} images...", flush=True)
-    img_feats = torch.cat([
-        wrapper.encode_images(eval_data.images[s : s + EVAL_BATCH_SIZE])
-        for s in range(0, N_img, EVAL_BATCH_SIZE)
-    ])  # (N_img, D)
+    img_feats = torch.cat(
+        [
+            wrapper.encode_images(eval_data.images[s : s + EVAL_BATCH_SIZE])
+            for s in range(0, N_img, EVAL_BATCH_SIZE)
+        ]
+    )  # (N_img, D)
 
     print(f"  Encoding {N_cap} captions...", flush=True)
-    txt_feats = torch.cat([
-        wrapper.encode_texts(eval_data.captions[s : s + EVAL_BATCH_SIZE])
-        for s in range(0, N_cap, EVAL_BATCH_SIZE)
-    ])  # (N_cap, D)
+    txt_feats = torch.cat(
+        [
+            wrapper.encode_texts(eval_data.captions[s : s + EVAL_BATCH_SIZE])
+            for s in range(0, N_cap, EVAL_BATCH_SIZE)
+        ]
+    )  # (N_cap, D)
 
     scale = wrapper.model.logit_scale.exp().clamp(max=100.0)
-    S     = scale * (img_feats @ txt_feats.T)  # (N_img, N_cap)
+    S = scale * (img_feats @ txt_feats.T)  # (N_img, N_cap)
 
-    ks       = [1, 5, 10]
+    ks = [1, 5, 10]
     i2t_hits = {k: 0 for k in ks}
     for img_idx in range(N_img):
-        ranked  = S[img_idx].argsort(descending=True).tolist()
+        ranked = S[img_idx].argsort(descending=True).tolist()
         correct = set(eval_data.img2caps[img_idx])
         for k in ks:
             if any(c in correct for c in ranked[:k]):
@@ -479,7 +597,7 @@ def run_recall_eval(
     t2i_hits = {k: 0 for k in ks}
     for cap_idx in range(N_cap):
         src_img = cap_idx // CAPTIONS_PER_IMAGE
-        ranked  = S[:, cap_idx].argsort(descending=True).tolist()
+        ranked = S[:, cap_idx].argsort(descending=True).tolist()
         for k in ks:
             if src_img in ranked[:k]:
                 t2i_hits[k] += 1
@@ -487,11 +605,11 @@ def run_recall_eval(
     wrapper.model.train()
     # Trainer requires the "eval_" prefix on all returned metric keys
     return {
-        "eval_i2t_r1":  100.0 * i2t_hits[1]  / N_img,
-        "eval_i2t_r5":  100.0 * i2t_hits[5]  / N_img,
+        "eval_i2t_r1": 100.0 * i2t_hits[1] / N_img,
+        "eval_i2t_r5": 100.0 * i2t_hits[5] / N_img,
         "eval_i2t_r10": 100.0 * i2t_hits[10] / N_img,
-        "eval_t2i_r1":  100.0 * t2i_hits[1]  / N_cap,
-        "eval_t2i_r5":  100.0 * t2i_hits[5]  / N_cap,
+        "eval_t2i_r1": 100.0 * t2i_hits[1] / N_cap,
+        "eval_t2i_r5": 100.0 * t2i_hits[5] / N_cap,
         "eval_t2i_r10": 100.0 * t2i_hits[10] / N_cap,
     }
 
@@ -500,13 +618,14 @@ def run_recall_eval(
 # SABER coverage validation
 # ---------------------------------------------------------------------------
 
+
 def validate_saber_coverage(model: CLIPModel):
     """
     Checks all trainable params are covered by SABER's module registry.
 
     Supported: nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding.
 
-    Intentional fallback params (not raising errors — they get vanilla SGD
+    Intentional fallback params (not raising errors â€” they get vanilla SGD
     momentum update via the fallback loop at the bottom of SaberKFAC.step()):
       - logit_scale:       scalar temperature on CLIPModel
       - class_embedding:   CLS/IMG token on CLIPVisionEmbeddings
@@ -516,13 +635,16 @@ def validate_saber_coverage(model: CLIPModel):
     for module in model.modules():
         if isinstance(module, (nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding)):
             w = getattr(module, "weight", None)
-            b = getattr(module, "bias",   None)
-            if w is not None and w.requires_grad: supported.add(id(w))
-            if b is not None and b.requires_grad: supported.add(id(b))
+            b = getattr(module, "bias", None)
+            if w is not None and w.requires_grad:
+                supported.add(id(w))
+            if b is not None and b.requires_grad:
+                supported.add(id(b))
 
     FALLBACK = {"logit_scale", "class_embedding", "position_embedding"}
     uncovered = [
-        n for n, p in model.named_parameters()
+        n
+        for n, p in model.named_parameters()
         if p.requires_grad
         and id(p) not in supported
         and not any(tok in n for tok in FALLBACK)
@@ -535,8 +657,9 @@ def validate_saber_coverage(model: CLIPModel):
 
 
 # ---------------------------------------------------------------------------
-# CLIPTrainer  —  Trainer subclass with three overrides
+# CLIPTrainer  â€”  Trainer subclass with three overrides
 # ---------------------------------------------------------------------------
+
 
 class CLIPTrainer(Trainer):
     """
@@ -544,14 +667,14 @@ class CLIPTrainer(Trainer):
 
     Three methods are overridden:
 
-    1. compute_loss  — replaces the default `model(**inputs).loss` with our
+    1. compute_loss  â€” replaces the default `model(**inputs).loss` with our
        dual-encoder score matrix + symmetric InfoNCE loss.
 
-    2. create_optimizer  — for SABER/KFAC, builds SaberKFAC and assigns it
+    2. create_optimizer  â€” for SABER/KFAC, builds SaberKFAC and assigns it
        to self.optimizer so Trainer uses it. For AdamW, delegates to super()
        which reads lr/weight_decay from TrainingArguments.
 
-    3. evaluate  — replaces Trainer's predict()-based eval with our own
+    3. evaluate  â€” replaces Trainer's predict()-based eval with our own
        Recall@K pipeline that needs the full image+caption corpus.
 
     Constructor args beyond standard Trainer:
@@ -566,20 +689,20 @@ class CLIPTrainer(Trainer):
     def __init__(
         self,
         *args,
-        wrapper:    CLIPRetrievalWrapper,
-        eval_data:  Flickr30kEvalDataset,
-        opt_name:   str,
-        use_amp:    bool,
+        wrapper: CLIPRetrievalWrapper,
+        eval_data: Flickr30kEvalDataset,
+        opt_name: str,
+        use_amp: bool,
         amp_dtype,
         grad_norms: list,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
-        self.wrapper    = wrapper
-        self.eval_data  = eval_data
-        self.opt_name   = opt_name
-        self.use_amp    = use_amp
-        self.amp_dtype  = amp_dtype
+        self.wrapper = wrapper
+        self.eval_data = eval_data
+        self.opt_name = opt_name
+        self.use_amp = use_amp
+        self.amp_dtype = amp_dtype
         self.grad_norms = grad_norms
 
     # ------------------------------------------------------------------
@@ -588,9 +711,9 @@ class CLIPTrainer(Trainer):
 
     def compute_loss(
         self,
-        model:              nn.Module,
-        inputs:             dict,
-        return_outputs:     bool = False,
+        model: nn.Module,
+        inputs: dict,
+        return_outputs: bool = False,
         num_items_in_batch: Optional[Union[torch.Tensor, int]] = None,
     ):
         """
@@ -601,7 +724,7 @@ class CLIPTrainer(Trainer):
         it through self.wrapper which holds the projection/normalisation logic.
 
         Importantly, self.wrapper.model and the `model` arg are the same
-        object — Trainer may wrap the model in Accelerate's hooks, but the
+        object â€” Trainer may wrap the model in Accelerate's hooks, but the
         underlying parameters are identical. We call vision_model /
         text_model directly on self.wrapper.model so hooks are preserved.
 
@@ -624,12 +747,12 @@ class CLIPTrainer(Trainer):
 
         # Capture grad norm: Trainer calls compute_loss before backward, so
         # grads reflect the previous step here. We track after backward via
-        # the training_step hook instead — see below.
+        # the training_step hook instead â€” see below.
         return (loss, scores) if return_outputs else loss
 
     def training_step(
         self,
-        model:  nn.Module,
+        model: nn.Module,
         inputs: dict,
         num_items_in_batch: Optional[Any] = None,
     ) -> torch.Tensor:
@@ -664,7 +787,7 @@ class CLIPTrainer(Trainer):
         modification (it won't call super() in this branch).
 
         For SABER we also set lr_scheduler_type="constant" in Training-
-        Arguments so Trainer creates a no-op LR schedule — SABER manages
+        Arguments so Trainer creates a no-op LR schedule â€” SABER manages
         its own learning rate warmup internally via SahaScheduler.
         """
         if self.opt_name == "adamw":
@@ -672,18 +795,25 @@ class CLIPTrainer(Trainer):
             return super().create_optimizer()
 
         from saber_optim_loader import load_saber_kfac
+
         SaberKFAC = load_saber_kfac()
 
         if self.opt_name == "saber":
             validate_saber_coverage(self.model)
             self.optimizer = SaberKFAC(
                 self.model,
-                lr=SABER_LR, damping=SABER_DAMPING,
-                update_freq=SABER_UPDATE_FREQ, momentum=SABER_MOMENTUM,
-                weight_decay=SABER_WEIGHT_DECAY, warmup_steps=SABER_WARMUP_STEPS,
+                lr=SABER_LR,
+                damping=SABER_DAMPING,
+                update_freq=SABER_UPDATE_FREQ,
+                momentum=SABER_MOMENTUM,
+                weight_decay=SABER_WEIGHT_DECAY,
+                warmup_steps=SABER_WARMUP_STEPS,
                 enable_bose=SABER_ENABLE_BOSE,
                 max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
-                trainable_only=True, lora_only=False,
+                trainable_only=True,
+                lora_only=False,
+                enable_diagnostics=True,
+                diagnostics_interval=SABER_UPDATE_FREQ,
             )
             return self.optimizer
 
@@ -691,12 +821,18 @@ class CLIPTrainer(Trainer):
             validate_saber_coverage(self.model)
             self.optimizer = SaberKFAC(
                 self.model,
-                lr=KFAC_LR, damping=KFAC_DAMPING,
-                update_freq=KFAC_UPDATE_FREQ, momentum=KFAC_MOMENTUM,
-                weight_decay=KFAC_WEIGHT_DECAY, warmup_steps=KFAC_WARMUP_STEPS,
+                lr=KFAC_LR,
+                damping=KFAC_DAMPING,
+                update_freq=KFAC_UPDATE_FREQ,
+                momentum=KFAC_MOMENTUM,
+                weight_decay=KFAC_WEIGHT_DECAY,
+                warmup_steps=KFAC_WARMUP_STEPS,
                 enable_bose=False,
                 max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
-                trainable_only=True, lora_only=False,
+                trainable_only=True,
+                lora_only=False,
+                enable_diagnostics=True,
+                diagnostics_interval=KFAC_UPDATE_FREQ,
             )
             return self.optimizer
 
@@ -718,7 +854,7 @@ class CLIPTrainer(Trainer):
         Trainer's default evaluate() calls self.prediction_loop() which
         expects model outputs compatible with compute_metrics(EvalPrediction).
         Our Recall@K eval needs the full image+caption corpus and a score
-        matrix — it doesn't produce per-sample logit tensors — so we bypass
+        matrix â€” it doesn't produce per-sample logit tensors â€” so we bypass
         prediction_loop entirely.
 
         After computing metrics we call self.log() and self.control so
@@ -730,8 +866,11 @@ class CLIPTrainer(Trainer):
             {"eval_i2t_r1": 62.5, "eval_t2i_r1": 48.0, ...}
         """
         metrics = run_recall_eval(
-            self.wrapper, self.eval_data,
-            self.args.device, self.use_amp, self.amp_dtype,
+            self.wrapper,
+            self.eval_data,
+            self.args.device,
+            self.use_amp,
+            self.amp_dtype,
         )
 
         # Log via Trainer's logger so metrics appear in training logs
@@ -748,6 +887,7 @@ class CLIPTrainer(Trainer):
 # Build TrainingArguments per optimizer
 # ---------------------------------------------------------------------------
 
+
 def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments, dict]:
     """
     Builds TrainingArguments and a hyperparams dict for the given optimizer.
@@ -758,7 +898,7 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
         (SABER handles warmup internally; a Trainer scheduler would fight it)
       - evaluation_strategy="epoch": run our evaluate() override after each epoch
       - logging_steps=LOG_INTERVAL: log loss/grad_norm every N optimizer steps
-      - remove_unused_columns=False: CRITICAL — Trainer strips columns not in
+      - remove_unused_columns=False: CRITICAL â€” Trainer strips columns not in
         model.forward() signature by default. CLIPModel.forward() doesn't list
         pixel_values / input_ids as named args in all versions, so we disable
         this to keep all batch keys intact for compute_loss.
@@ -771,6 +911,13 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
     Returns:
         (TrainingArguments, hyperparams_dict)
     """
+    training_args_init_params = inspect.signature(TrainingArguments.__init__).parameters
+    eval_strategy_key = (
+        "evaluation_strategy"
+        if "evaluation_strategy" in training_args_init_params
+        else "eval_strategy"
+    )
+
     common = dict(
         output_dir=str(run_dir),
         num_train_epochs=EPOCHS,
@@ -780,16 +927,17 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
         dataloader_pin_memory=PIN_MEMORY,
         bf16=(MIXED_PRECISION == "bf16"),
         fp16=(MIXED_PRECISION == "fp16"),
-        evaluation_strategy="epoch",    # calls our evaluate() after each epoch
         logging_strategy="steps",
         logging_steps=LOG_INTERVAL,
-        save_strategy="no",             # no checkpoints -- just comparing optimizers
-        report_to="none",               # disable wandb/tensorboard
-        remove_unused_columns=False,    # keep pixel_values etc. in batch
-        label_names=[],                 # no labels column
-        max_grad_norm=0.0,              # disable Trainer's gradient clipping
+        save_strategy="no",  # no checkpoints -- just comparing optimizers
+        report_to="none",  # disable wandb/tensorboard
+        remove_unused_columns=False,  # keep pixel_values etc. in batch
+        label_names=[],  # no labels column
+        max_grad_norm=0.0,  # disable Trainer's gradient clipping
         seed=SEED,
     )
+
+    common[eval_strategy_key] = "epoch"  # calls our evaluate() after each epoch
 
     if opt_name == "adamw":
         args = TrainingArguments(
@@ -802,14 +950,17 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
 
     elif opt_name == "saber":
         args = TrainingArguments(
-            learning_rate=SABER_LR,     # stored in args but not used by SABER
+            learning_rate=SABER_LR,  # stored in args but not used by SABER
             lr_scheduler_type="constant",  # SABER manages its own warmup
             **common,
         )
         hp = {
-            "lr": SABER_LR, "damping": SABER_DAMPING,
-            "update_freq": SABER_UPDATE_FREQ, "momentum": SABER_MOMENTUM,
-            "weight_decay": SABER_WEIGHT_DECAY, "warmup_steps": SABER_WARMUP_STEPS,
+            "lr": SABER_LR,
+            "damping": SABER_DAMPING,
+            "update_freq": SABER_UPDATE_FREQ,
+            "momentum": SABER_MOMENTUM,
+            "weight_decay": SABER_WEIGHT_DECAY,
+            "warmup_steps": SABER_WARMUP_STEPS,
             "enable_bose": SABER_ENABLE_BOSE,
             "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
         }
@@ -821,9 +972,12 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
             **common,
         )
         hp = {
-            "lr": KFAC_LR, "damping": KFAC_DAMPING,
-            "update_freq": KFAC_UPDATE_FREQ, "momentum": KFAC_MOMENTUM,
-            "weight_decay": KFAC_WEIGHT_DECAY, "warmup_steps": KFAC_WARMUP_STEPS,
+            "lr": KFAC_LR,
+            "damping": KFAC_DAMPING,
+            "update_freq": KFAC_UPDATE_FREQ,
+            "momentum": KFAC_MOMENTUM,
+            "weight_decay": KFAC_WEIGHT_DECAY,
+            "warmup_steps": KFAC_WARMUP_STEPS,
             "enable_bose": False,
             "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
         }
@@ -838,30 +992,43 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
 # Plotting
 # ---------------------------------------------------------------------------
 
+
 def plot_results(all_results: dict):
     """Plots training loss and validation Recall@1 for all runs."""
     fig, (ax_loss, ax_recall) = plt.subplots(1, 2, figsize=(14, 5))
     fig.patch.set_facecolor("white")
 
     for run_key, metrics in all_results.items():
-        opt   = run_key.split("_", 1)[1] if "_" in run_key else run_key
+        opt = run_key.split("_", 1)[1] if "_" in run_key else run_key
         color = OPTIMIZER_COLORS.get(opt, "#888888")
         label = run_key.upper().replace("_", " ")
 
         tl = metrics.get("train_losses", [])
         if tl:
-            ax_loss.plot(range(1, len(tl) + 1), tl,
-                         color=color, linewidth=2.0, label=label)
+            ax_loss.plot(
+                range(1, len(tl) + 1), tl, color=color, linewidth=2.0, label=label
+            )
 
         vm = metrics.get("val_metrics_per_epoch", [])
         if vm:
             epochs = range(1, len(vm) + 1)
-            ax_recall.plot(epochs, [m["eval_i2t_r1"] for m in vm],
-                           color=color, linewidth=2.0, marker="o",
-                           label=f"{label} I->T")
-            ax_recall.plot(epochs, [m["eval_t2i_r1"] for m in vm],
-                           color=color, linewidth=2.0, marker="s", alpha=0.6,
-                           label=f"{label} T->I")
+            ax_recall.plot(
+                epochs,
+                [m["eval_i2t_r1"] for m in vm],
+                color=color,
+                linewidth=2.0,
+                marker="o",
+                label=f"{label} I->T",
+            )
+            ax_recall.plot(
+                epochs,
+                [m["eval_t2i_r1"] for m in vm],
+                color=color,
+                linewidth=2.0,
+                marker="s",
+                alpha=0.6,
+                label=f"{label} T->I",
+            )
 
     ax_loss.set_title("Training Loss (InfoNCE)")
     ax_loss.set_xlabel("Log Step")
@@ -877,8 +1044,11 @@ def plot_results(all_results: dict):
         if ax.lines:
             ax.legend(fontsize=8)
 
-    fig.suptitle("Flickr30k Retrieval: CLIP x Optimizer Comparison",
-                 fontsize=14, fontweight="bold")
+    fig.suptitle(
+        "Flickr30k Retrieval: CLIP x Optimizer Comparison",
+        fontsize=14,
+        fontweight="bold",
+    )
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(SAVE_PLOT, dpi=200, bbox_inches="tight", facecolor="white")
     plt.close(fig)
@@ -889,6 +1059,7 @@ def plot_results(all_results: dict):
 # Entry point
 # ---------------------------------------------------------------------------
 
+
 def parse_runtime_args():
     parser = argparse.ArgumentParser(
         description="Flickr30k CLIP retrieval fine-tuning (HF Trainer)"
@@ -898,12 +1069,12 @@ def parse_runtime_args():
 
 
 def main():
-    args    = parse_runtime_args()
+    args = parse_runtime_args()
     run_dir = prepare_run_dir("flickr_clip_trainer")
     print(f"Run directory: {run_dir}")
 
     global SAVE_PLOT, SAVE_METRICS
-    SAVE_PLOT    = str(run_dir / "flickr_clip_comparison.png")
+    SAVE_PLOT = str(run_dir / "flickr_clip_comparison.png")
     SAVE_METRICS = str(run_dir / "flickr_clip_metrics.json")
 
     torch.manual_seed(SEED)
@@ -912,14 +1083,15 @@ def main():
 
     device = (
         torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        if DEVICE == "auto" else torch.device(DEVICE)
+        if DEVICE == "auto"
+        else torch.device(DEVICE)
     )
     print(f"Device: {device}")
 
-    # ── Data ──────────────────────────────────────────────────────────
+    # â”€â”€ Data â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     print(f"Loading {DATASET_NAME}...")
     raw_train = load_dataset(DATASET_NAME, split="train")
-    raw_val   = load_dataset(DATASET_NAME, split="validation")
+    raw_val = load_dataset(DATASET_NAME, split="validation")
 
     if MAX_TRAIN_SAMPLES is not None:
         raw_train = raw_train.select(range(min(MAX_TRAIN_SAMPLES, len(raw_train))))
@@ -928,22 +1100,22 @@ def main():
 
     print(f"Train: {len(raw_train):,} images  |  Val: {len(raw_val):,} images")
 
-    # ── Base model (deepcopy'd per optimizer run) ──────────────────────
+    # â”€â”€ Base model (deepcopy'd per optimizer run) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     print(f"Loading {CLIP_CHECKPOINT}...")
-    processor  = CLIPProcessor.from_pretrained(CLIP_CHECKPOINT)
+    processor = CLIPProcessor.from_pretrained(CLIP_CHECKPOINT)
     base_model = CLIPModel.from_pretrained(CLIP_CHECKPOINT).to(device)
-    total     = sum(p.numel() for p in base_model.parameters())
+    total = sum(p.numel() for p in base_model.parameters())
     trainable = sum(p.numel() for p in base_model.parameters() if p.requires_grad)
     print(f"Parameters: {total:,} total, {trainable:,} trainable")
 
-    # ── Training dataset (shared across optimizer runs) ────────────────
+    # â”€â”€ Training dataset (shared across optimizer runs) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     train_dataset = Flickr30kDataset(raw_train, processor)
-    eval_data     = Flickr30kEvalDataset(raw_val)
+    eval_data = Flickr30kEvalDataset(raw_val)
     print(f"Train pairs: {len(train_dataset):,}")
 
-    # ── AMP settings ──────────────────────────────────────────────────
+    # â”€â”€ AMP settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(MIXED_PRECISION)
-    use_amp   = amp_dtype is not None and device.type == "cuda"
+    use_amp = amp_dtype is not None and device.type == "cuda"
 
     all_results = {}
 
@@ -957,7 +1129,7 @@ def main():
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(SEED)
 
-        model   = copy.deepcopy(base_model)
+        model = copy.deepcopy(base_model)
         wrapper = CLIPRetrievalWrapper(model, processor, device)
 
         training_args, hp = build_training_args(opt_name, run_dir / run_key)
@@ -971,7 +1143,7 @@ def main():
             model=model,
             args=training_args,
             train_dataset=train_dataset,
-            eval_dataset=None,          # we pass eval_data separately
+            eval_dataset=None,  # we pass eval_data separately
             data_collator=collate_fn_clip,
             # Custom constructor args:
             wrapper=wrapper,
@@ -982,45 +1154,76 @@ def main():
             grad_norms=grad_norms,
         )
 
+        vram_backend = reset_vram_tracking(device)
+
+        vram_start = snapshot_vram_mb(device, vram_backend)
+
         start = time.time()
-        train_result = trainer.train()
-        total_time   = time.time() - start
+        trainer.train()
+        total_time = time.time() - start
 
         # Final eval
         final_metrics = trainer.evaluate()
+        vram_end = snapshot_vram_mb(device, vram_backend)
+        peak_vram_mb = vram_end.get("peak_allocated_mb")
+        if peak_vram_mb is None:
+            peak_vram_mb = vram_end.get("current_allocated_mb")
+
+        vram_suffix = (
+            f"  Peak VRAM {peak_vram_mb:.1f} MB" if peak_vram_mb is not None else ""
+        )
+        diag_summary = summarize_optimizer_diagnostics(trainer.optimizer)
+        diag_count = diag_summary["diagnostics_count"]
+        if diag_count > 0:
+            mean_kappa_str = f"{diag_summary['mean_kappa']:.4g}" if diag_summary["mean_kappa"] is not None else "n/a"
+            mean_k_star_str = f"{diag_summary['mean_k_star']:.3f}" if diag_summary["mean_k_star"] is not None else "n/a"
+            mean_log_det_str = f"{diag_summary['mean_log_det']:.4g}" if diag_summary["mean_log_det"] is not None else "n/a"
+        else:
+            mean_kappa_str = "n/a"
+            mean_k_star_str = "n/a"
+            mean_log_det_str = "n/a"
         print(
             f"\n[{run_key}] "
             f"I2T R@1 {final_metrics['eval_i2t_r1']:.1f}%  "
             f"T2I R@1 {final_metrics['eval_t2i_r1']:.1f}%  "
-            f"Time {total_time:.1f}s"
+            f"Time {total_time:.1f}s{vram_suffix}"
         )
+        if diag_count > 0:
+            print(
+                f"    Diag means ({diag_count}): kappa={mean_kappa_str} | k*={mean_k_star_str} | log_det={mean_log_det_str}"
+            )
 
         # Collect train losses from Trainer's log history
         train_losses = [
-            entry["loss"]
-            for entry in trainer.state.log_history
-            if "loss" in entry
+            entry["loss"] for entry in trainer.state.log_history if "loss" in entry
         ]
 
         all_results[run_key] = {
-            "train_losses":          train_losses,
-            "grad_norms":            grad_norms,
+            "train_losses": train_losses,
+            "grad_norms": grad_norms,
             "val_metrics_per_epoch": [final_metrics],
-            "total_time":            total_time,
-            **{f"final_{k[len('eval_'):]}": v for k, v in final_metrics.items()},
+            "total_time": total_time,
+            "vram_backend": vram_backend,
+            "vram_start_mb": vram_start,
+            "vram_end_mb": vram_end,
+            "peak_vram_mb": peak_vram_mb,
+            "diagnostics_count": diag_count,
+            "mean_kappa": diag_summary["mean_kappa"],
+            "mean_k_star": diag_summary["mean_k_star"],
+            "mean_log_det": diag_summary["mean_log_det"],
+            **{f"final_{k[len('eval_') :]}": v for k, v in final_metrics.items()},
         }
 
         del model, wrapper, trainer
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    # ── Summary ────────────────────────────────────────────────────────
+    # â”€â”€ Summary â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     print(f"\n{'=' * 70}")
     print(
-        f"  {'Run':<20} {'I2T R@1':>10} {'T2I R@1':>10} "
-        f"{'I2T R@10':>10} {'Time':>10}"
+        f"  {'Run':<20} {'I2T R@1':>10} {'T2I R@1':>10} {'I2T R@10':>10} {'Time':>10}"
     )
-    print(f"  {'-'*20} {'-'*10} {'-'*10} {'-'*10} {'-'*10}")
+    print(f"  {'-' * 20} {'-' * 10} {'-' * 10} {'-' * 10} {'-' * 10}")
     for key, m in all_results.items():
         print(
             f"  {key:<20} "
@@ -1029,6 +1232,20 @@ def main():
             f"{m.get('final_i2t_r10', 0):>9.1f}%  "
             f"{m['total_time']:>9.1f}s"
         )
+        if m.get("peak_vram_mb") is not None:
+            print(
+                f"    Peak VRAM: {m['peak_vram_mb']:.1f} MB ({m.get('vram_backend', 'gpu')})"
+            )
+        if m.get("diagnostics_count", 0) > 0:
+            kappa = m.get("mean_kappa")
+            kstar = m.get("mean_k_star")
+            logdet = m.get("mean_log_det")
+            kappa_str = f"{kappa:.4g}" if kappa is not None else "n/a"
+            kstar_str = f"{kstar:.3f}" if kstar is not None else "n/a"
+            logdet_str = f"{logdet:.4g}" if logdet is not None else "n/a"
+            print(
+                f"    Mean kappa={kappa_str} | Mean k*={kstar_str} | Mean log_det={logdet_str}"
+            )
     print(f"{'=' * 70}")
 
     plot_results(all_results)
@@ -1040,3 +1257,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
