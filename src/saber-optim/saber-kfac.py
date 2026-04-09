@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 from pathlib import Path
 
 import torch
@@ -9,11 +9,29 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+from layers import (
+    precondition_embedding_grad,
+    precondition_layernorm_grads,
+    precondition_mha_in_proj_grad,
+    precondition_positional_grad,
+    precondition_rnn_weight_ih_grad,
+    precondition_weight_bias_grad,
+    row_count_for_param,
+)
 from operators import bose_operator, saha_operator
 from utils import KFACUtils, SahaScheduler
 
 
 class SaberKFAC(optim.Optimizer):
+    """Run SABER-KFAC over the model's supported trainable modules.
+
+    This optimizer tracks Kronecker factors, inverts them with damping and
+    SABER shaping, and uses them to precondition parameter gradients.
+    It returns the optional closure loss, like a standard PyTorch optimizer.
+    It is wired to the hook registration, factor refresh, and per-layer
+    preconditioning helpers below, which is what makes the update path work.
+    """
+
     def __init__(
         self,
         model,
@@ -109,6 +127,15 @@ class SaberKFAC(optim.Optimizer):
         )
 
     def _register_hooks(self):
+        """Attach forward and backward hooks to modules tracked by SABER.
+
+        This function decides which modules participate in factor collection
+        and records per-module state used later in the optimizer step.
+        It returns nothing and instead populates ``self.modules`` and
+        ``self.module_states`` in place.
+        It is wired to initialization, so a bad registration pass means the
+        optimizer never sees the layers it is supposed to precondition.
+        """
         for name, module in self.model.named_modules():
             layer_type = KFACUtils.get_layer_type(module)
             if layer_type is None:
@@ -120,6 +147,8 @@ class SaberKFAC(optim.Optimizer):
                     continue
 
             self.modules.append(module)
+            # Each tracked module gets a small state bundle for factors,
+            # their inverses, and shape metadata reused during step().
             self.module_states[module] = {
                 "layer_type": layer_type,
                 "a_factor": None,
@@ -139,13 +168,24 @@ class SaberKFAC(optim.Optimizer):
 
     def _print_registration_summary(self):
         print(f"SABER: {len(self.modules)} modules registered")
+        # Each helper owns one layer family so the step loop stays readable.
         for module in self.modules:
+            # Dispatch into a layer-specific helper so the control flow here
+            # stays about orchestration rather than matrix-shape details.
             state = self.module_states[module]
             weight = getattr(module, "weight", None)
             weight_shape = tuple(weight.shape) if isinstance(weight, torch.Tensor) else "N/A"
             print(f"  {state['layer_type']}: {module.__class__.__name__} weight={weight_shape}")
 
     def _save_input(self, module, input, output):
+        """Capture the forward-side tensor needed to build the A factor.
+
+        This function stores the latest module input and, for embedding-style
+        layers, also installs a tensor hook to catch output gradients safely.
+        It returns nothing and mutates the module's cached hook state.
+        It is wired to the registered forward hooks, so this is the entry
+        point that seeds factor extraction for every later update step.
+        """
         if module in self.module_states and self.steps % self.update_freq == 0:
             a = input[0] if isinstance(input, tuple) else input
             if isinstance(a, torch.Tensor):
@@ -165,6 +205,14 @@ class SaberKFAC(optim.Optimizer):
                     out.register_hook(_capture_grad)
 
     def _save_grad_output(self, module, grad_input, grad_output):
+        """Capture the backward-side tensor needed to build the G factor.
+
+        This function stores the module output gradient from the current
+        backward pass when the optimizer is due to refresh factors.
+        It returns nothing and updates cached hook state in place.
+        It is wired to the backward hooks, so it completes the pair of
+        tensors that ``_update_factors`` needs in order to compute covariances.
+        """
         if module in self.module_states and self.steps % self.update_freq == 0:
             g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
             if isinstance(g, torch.Tensor):
@@ -179,6 +227,15 @@ class SaberKFAC(optim.Optimizer):
         return old_factor * decay + new_factor * (1 - decay)
 
     def _update_factors(self, module):
+        """Turn cached hook tensors into fresh A and G covariance estimates.
+
+        This function extracts raw factors, chooses full or diagonal covariance
+        forms, and folds the result into the running EMA state.
+        It returns nothing and updates ``a_factor``, ``g_factor``, and related
+        metadata inside ``self.module_states``.
+        It is wired to ``step()``, where these refreshed factors are inverted
+        and used to drive the actual preconditioned optimizer update.
+        """
         state = self.module_states[module]
         if "last_input" not in state or "last_grad_output" not in state:
             state.pop("last_input", None)
@@ -329,6 +386,15 @@ class SaberKFAC(optim.Optimizer):
         return inv_diag
 
     def _invert_factor(self, factor, group):
+        """Invert one covariance factor with damping and SABER spectral shaping.
+
+        This function handles both diagonal and full factors, runs the eigen
+        decomposition when needed, and applies SABER or plain damped inverse.
+        It returns an inverse factor tensor in the format expected by the
+        layer preconditioning helpers.
+        It is wired directly into ``step()``, so every preconditioned update
+        depends on this function producing a numerically stable inverse.
+        """
         if factor is None:
             return None
 
@@ -383,30 +449,6 @@ class SaberKFAC(optim.Optimizer):
 
         return (evecs * reconstructed_weights.unsqueeze(0)) @ evecs.t()
 
-    def _left_precondition(self, grad, inv_factor, is_diag):
-        if inv_factor is None:
-            return grad
-
-        grad_dtype = grad.dtype
-        grad_work = grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
-        if is_diag:
-            out = inv_factor.unsqueeze(1) * grad_work
-        else:
-            out = inv_factor @ grad_work
-        return out if out.dtype == grad_dtype else out.to(grad_dtype)
-
-    def _right_precondition(self, grad, inv_factor, is_diag):
-        if inv_factor is None:
-            return grad
-
-        grad_dtype = grad.dtype
-        grad_work = grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
-        if is_diag:
-            out = grad_work * inv_factor.unsqueeze(0)
-        else:
-            out = grad_work @ inv_factor
-        return out if out.dtype == grad_dtype else out.to(grad_dtype)
-
     def _apply_update_once(self, param, grad, group, updated_params):
         if param is None or grad is None:
             return
@@ -416,44 +458,15 @@ class SaberKFAC(optim.Optimizer):
         self._apply_momentum_update(param, grad, group)
         updated_params.add(pid)
 
-
-    def _to_rows(self, grad):
-        if grad is None:
-            return None, 0, None
-        if grad.dim() == 0:
-            return grad.reshape(1, 1), 1, grad.shape
-        if grad.dim() == 1:
-            return grad.unsqueeze(0), 1, grad.shape
-
-        rows = int(grad.numel() // grad.shape[-1])
-        return grad.reshape(rows, grad.shape[-1]), rows, grad.shape
-
-    def _row_count_for_param(self, param):
-        if param is None:
-            return 0
-        if param.dim() <= 1:
-            return 1
-        if param.shape[-1] == 0:
-            return 0
-        return int(param.numel() // param.shape[-1])
-
-    def _slice_factor_rows(self, factor, start, length, is_diag):
-        if factor is None:
-            return None
-
-        if is_diag:
-            if factor.dim() != 1:
-                return factor
-            if factor.shape[0] >= start + length:
-                return factor[start:start + length]
-            return factor[:length]
-
-        if factor.dim() != 2:
-            return factor
-        if factor.shape[0] >= start + length:
-            return factor[start:start + length, start:start + length]
-        return factor[:length, :length]
     def step(self, closure=None):
+        """Apply one SABER-KFAC optimizer step over all tracked modules.
+
+        This function refreshes factors when scheduled, builds inverse factors,
+        dispatches per-layer preconditioning, and applies momentum updates.
+        It returns the optional closure loss, matching the Optimizer API.
+        It is wired to every training iteration, so this is the main control
+        flow that turns cached statistics into real parameter updates.
+        """
         loss = None
         if closure is not None:
             loss = closure()
@@ -462,6 +475,8 @@ class SaberKFAC(optim.Optimizer):
 
         if self.steps % self.update_freq == 0:
             for module in self.modules:
+                # Refresh the running factors first, then build the inverse
+                # factors that the layer helpers consume below.
                 self._update_factors(module)
                 state = self.module_states[module]
                 state["inv_a"] = self._invert_factor(state["a_factor"], group)
@@ -484,15 +499,7 @@ class SaberKFAC(optim.Optimizer):
                     continue
 
                 grad = module.weight.grad
-                if grad.is_sparse:
-                    grad = grad.to_dense()
-
-                precon_grad = grad
-                if inv_a is not None:
-                    precon_grad = self._left_precondition(precon_grad, inv_a, True)
-                if inv_g is not None:
-                    precon_grad = self._right_precondition(precon_grad, inv_g, g_is_diag)
-
+                precon_grad = precondition_embedding_grad(grad, inv_a, inv_g, g_is_diag)
                 self._apply_update_once(module.weight, precon_grad, group, updated_params)
                 continue
 
@@ -505,68 +512,60 @@ class SaberKFAC(optim.Optimizer):
                 ]
 
                 for param in params:
-                    expected_rows = self._row_count_for_param(param)
+                    expected_rows = row_count_for_param(param)
                     if param is None:
                         continue
                     if param.grad is None:
                         row_offset += expected_rows
                         continue
 
-                    grad_rows, grad_row_count, orig_shape = self._to_rows(param.grad)
-                    if grad_rows is None or grad_row_count == 0:
+                    grad_row_count = row_count_for_param(param)
+                    if grad_row_count == 0:
                         row_offset += expected_rows
                         continue
 
-                    precon_rows = grad_rows
                     try:
-                        if inv_a is not None:
-                            inv_a_eff = self._slice_factor_rows(
-                                inv_a,
-                                row_offset,
-                                grad_row_count,
-                                a_is_diag,
-                            )
-                            precon_rows = self._left_precondition(precon_rows, inv_a_eff, a_is_diag)
-                        if inv_g is not None:
-                            precon_rows = self._right_precondition(precon_rows, inv_g, g_is_diag)
+                        precon_grad = precondition_positional_grad(
+                            param.grad,
+                            inv_a,
+                            inv_g,
+                            a_is_diag,
+                            g_is_diag,
+                            row_offset,
+                        )
                     except RuntimeError:
-                        precon_rows = grad_rows
+                        precon_grad = param.grad
 
-                    self._apply_update_once(
-                        param,
-                        precon_rows.reshape(orig_shape),
-                        group,
-                        updated_params,
-                    )
+                    self._apply_update_once(param, precon_grad, group, updated_params)
                     row_offset += expected_rows if expected_rows > 0 else grad_row_count
                 continue
             if layer_type == "mha":
                 w = getattr(module, "in_proj_weight", None)
                 if w is not None and w.grad is not None:
-                    blocks = w.grad.chunk(3, dim=0)
-                    precon_blocks = []
-                    for block in blocks:
-                        precon = block
-                        try:
-                            if inv_g is not None:
-                                precon = self._left_precondition(precon, inv_g, g_is_diag)
-                            if inv_a is not None:
-                                precon = self._right_precondition(precon, inv_a, a_is_diag)
-                        except RuntimeError:
-                            precon = block
-                        precon_blocks.append(precon)
-                    self._apply_update_once(w, torch.cat(precon_blocks, dim=0), group, updated_params)
+                    try:
+                        precon_grad = precondition_mha_in_proj_grad(
+                            w.grad,
+                            inv_a,
+                            inv_g,
+                            a_is_diag,
+                            g_is_diag,
+                        )
+                    except RuntimeError:
+                        precon_grad = w.grad
+                    self._apply_update_once(w, precon_grad, group, updated_params)
                 continue
 
             if layer_type == "rnn":
                 w_ih = getattr(module, "weight_ih_l0", None)
                 if w_ih is not None and w_ih.grad is not None:
-                    precon_grad = w_ih.grad
                     try:
-                        if inv_g is not None:
-                            precon_grad = self._left_precondition(precon_grad, inv_g, g_is_diag)
-                        if inv_a is not None:
-                            precon_grad = self._right_precondition(precon_grad, inv_a, a_is_diag)
+                        precon_grad = precondition_rnn_weight_ih_grad(
+                            w_ih.grad,
+                            inv_a,
+                            inv_g,
+                            a_is_diag,
+                            g_is_diag,
+                        )
                     except RuntimeError:
                         precon_grad = w_ih.grad
                     self._apply_update_once(w_ih, precon_grad, group, updated_params)
@@ -577,75 +576,50 @@ class SaberKFAC(optim.Optimizer):
                     continue
 
                 has_bias = module.bias is not None and module.bias.grad is not None
-                grad_w = module.weight.grad.unsqueeze(1)
-                grad_full = torch.cat([grad_w, module.bias.grad.unsqueeze(1)], dim=1) if has_bias else grad_w
-
-                precon_grad = grad_full
                 try:
-                    if inv_g is not None:
-                        inv_g_eff = inv_g
-                        if g_is_diag:
-                            if inv_g.dim() == 1 and inv_g.shape[0] != precon_grad.shape[0]:
-                                inv_g_eff = inv_g[: precon_grad.shape[0]]
-                        else:
-                            if inv_g.dim() == 2 and inv_g.shape[0] != precon_grad.shape[0]:
-                                inv_g_eff = inv_g[: precon_grad.shape[0], : precon_grad.shape[0]]
-                        precon_grad = self._left_precondition(precon_grad, inv_g_eff, g_is_diag)
-
-                    if inv_a is not None:
-                        inv_a_eff = inv_a
-                        if a_is_diag:
-                            if inv_a.dim() == 1 and inv_a.shape[0] != precon_grad.shape[1]:
-                                inv_a_eff = inv_a[: precon_grad.shape[1]]
-                        else:
-                            if inv_a.dim() == 2 and inv_a.shape[0] != precon_grad.shape[1]:
-                                inv_a_eff = inv_a[: precon_grad.shape[1], : precon_grad.shape[1]]
-                        precon_grad = self._right_precondition(precon_grad, inv_a_eff, a_is_diag)
+                    precon_w, precon_b = precondition_layernorm_grads(
+                        module.weight.grad,
+                        module.bias.grad if has_bias else None,
+                        inv_a,
+                        inv_g,
+                        a_is_diag,
+                        g_is_diag,
+                    )
                 except RuntimeError:
-                    precon_grad = grad_full
+                    precon_w = module.weight.grad
+                    precon_b = module.bias.grad if has_bias else None
 
-                self._apply_update_once(module.weight, precon_grad[:, 0], group, updated_params)
+                self._apply_update_once(module.weight, precon_w, group, updated_params)
                 if has_bias:
-                    self._apply_update_once(module.bias, precon_grad[:, 1], group, updated_params)
+                    self._apply_update_once(module.bias, precon_b, group, updated_params)
                 continue
 
             if getattr(module, "weight", None) is None or module.weight.grad is None:
                 continue
 
             is_conv = isinstance(module, nn.Conv2d)
-            orig_shape = module.weight.grad.shape
-            grad_reshape = module.weight.grad.view(module.weight.grad.shape[0], -1) if is_conv else module.weight.grad
-
             has_bias = module.bias is not None and module.bias.grad is not None
-            grad_full = (
-                torch.cat([grad_reshape, module.bias.grad.unsqueeze(1)], dim=1)
-                if has_bias
-                else grad_reshape
-            )
-
-            precon_grad_full = grad_full
             try:
-                if inv_g is not None:
-                    precon_grad_full = self._left_precondition(precon_grad_full, inv_g, g_is_diag)
-                if inv_a is not None:
-                    precon_grad_full = self._right_precondition(precon_grad_full, inv_a, a_is_diag)
-                precon_grad_full = precon_grad_full / spatial_size
+                precon_w, precon_b = precondition_weight_bias_grad(
+                    module.weight.grad,
+                    module.bias.grad if has_bias else None,
+                    inv_a,
+                    inv_g,
+                    a_is_diag,
+                    g_is_diag,
+                    spatial_size,
+                    is_conv,
+                )
             except RuntimeError:
-                precon_grad_full = grad_full
-
-            if has_bias:
-                precon_w = precon_grad_full[:, :-1]
-                precon_b = precon_grad_full[:, -1]
-            else:
-                precon_w = precon_grad_full
-                precon_b = None
-
-            precon_w = precon_w.view(orig_shape) if is_conv else precon_w
+                precon_w = module.weight.grad
+                precon_b = module.bias.grad if has_bias else None
             self._apply_update_once(module.weight, precon_w, group, updated_params)
             if has_bias:
                 self._apply_update_once(module.bias, precon_b, group, updated_params)
 
         for param in self.model.parameters():
+            # Any trainable parameter not claimed by a structured layer update
+            # falls back to the plain momentum path here.
             if param.grad is None:
                 continue
             if id(param) in updated_params:
@@ -656,6 +630,14 @@ class SaberKFAC(optim.Optimizer):
         return loss
 
     def _apply_momentum_update(self, param, grad, group):
+        """Apply the final SGD-with-momentum style update to one parameter.
+
+        This function handles weight decay, momentum-buffer maintenance, and
+        the actual in-place parameter update once a gradient is finalized.
+        It returns nothing and mutates both optimizer state and parameter data.
+        It is wired to all paths in ``step()``, including both preconditioned
+        and fallback raw-gradient updates, so it is the final update sink.
+        """
         if group["weight_decay"] != 0:
             grad = grad.add(param.data, alpha=group["weight_decay"])
 
