@@ -338,14 +338,15 @@ class SaberKFAC(optim.Optimizer):
         p = evals / (trace_t + 1e-10)
         entropy_t = -torch.sum(p * torch.log(p + 1e-10))
         reff_t = torch.exp(entropy_t)
+        k_star_t = self._compute_k_star(evals, self.param_groups[0]["mass_target"]) if k_star is None else k_star
 
         diagnostics = {
             "step": int(self.steps),
             "trace": float(trace_t.item()),
             "log_det": float(log_det_t.item()),
             "kappa": float(kappa_t.item()),
+            "k_star": int(k_star_t),
             "reff": float(reff_t.item()),
-            "k_star": int(k_star) if k_star is not None else None,
         }
         self.diagnostics_history.append(diagnostics)
         if len(self.diagnostics_history) > self.max_diagnostics_history:
@@ -355,7 +356,8 @@ class SaberKFAC(optim.Optimizer):
             print(
                 f"[SABER Diag Step {self.steps}] "
                 f"Trace: {diagnostics['trace']:.2e}, LogDet: {diagnostics['log_det']:.2f}, "
-                f"Kappa: {diagnostics['kappa']:.2f}, Reff: {diagnostics['reff']:.2f}"
+                f"Kappa: {diagnostics['kappa']:.2f}, K*: {diagnostics['k_star']}, "
+                f"Reff: {diagnostics['reff']:.2f}"
             )
 
         return diagnostics
@@ -366,9 +368,7 @@ class SaberKFAC(optim.Optimizer):
 
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
-        k_star = None
-        if self.enable_bose:
-            k_star = self._compute_k_star(evals_annealed, group["mass_target"])
+        k_star = self._compute_k_star(evals_annealed, group["mass_target"])
         self._compute_diagnostics(evals, group["damping"], assume_sorted=False, k_star=k_star)
 
         if self.enable_bose:
@@ -430,9 +430,7 @@ class SaberKFAC(optim.Optimizer):
 
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
-        k_star = None
-        if self.enable_bose:
-            k_star = self._compute_k_star(evals_annealed, group["mass_target"])
+        k_star = self._compute_k_star(evals_annealed, group["mass_target"])
         self._compute_diagnostics(evals, group["damping"], assume_sorted=True, k_star=k_star)
 
         if self.enable_bose:
@@ -457,6 +455,68 @@ class SaberKFAC(optim.Optimizer):
             return
         self._apply_momentum_update(param, grad, group)
         updated_params.add(pid)
+
+
+    def summarize_diagnostics(self):
+        """Summarize the collected spectral diagnostics across the run.
+
+        This function reduces the stored per-step diagnostic snapshots into
+        one compact dictionary of mean values for reporting.
+        It returns a dict with count, mean trace, mean log_det, mean kappa,
+        mean k_star, and mean effective rank when history is available.
+        It is wired to end-of-run reporting, so training scripts can print
+        one final optimizer summary without re-implementing the aggregation.
+        """
+        if not self.diagnostics_history:
+            return {
+                "diagnostics_count": 0,
+                "mean_trace": None,
+                "mean_log_det": None,
+                "mean_kappa": None,
+                "mean_k_star": None,
+                "mean_reff": None,
+            }
+
+        def _mean(key):
+            vals = [float(d[key]) for d in self.diagnostics_history if d.get(key) is not None]
+            return sum(vals) / len(vals) if vals else None
+
+        return {
+            "diagnostics_count": len(self.diagnostics_history),
+            "mean_trace": _mean("trace"),
+            "mean_log_det": _mean("log_det"),
+            "mean_kappa": _mean("kappa"),
+            "mean_k_star": _mean("k_star"),
+            "mean_reff": _mean("reff"),
+        }
+
+    def print_diagnostics_summary(self):
+        """Print a compact end-of-run summary of spectral diagnostics.
+
+        This function formats the optimizer's aggregated diagnostic means into
+        a short human-readable line for terminal output.
+        It returns the same summary dict produced by ``summarize_diagnostics``.
+        It is wired for training scripts to call after ``trainer.train()`` so
+        spectral health can be inspected without opening saved JSON by hand.
+        """
+        summary = self.summarize_diagnostics()
+        if summary["diagnostics_count"] == 0:
+            print("[SABER Diag Summary] No diagnostics collected.")
+            return summary
+
+        def _fmt(value, spec):
+            return format(value, spec) if value is not None else "n/a"
+
+        print(
+            "[SABER Diag Summary] "
+            f"count={summary['diagnostics_count']} | "
+            f"trace={_fmt(summary['mean_trace'], '.3e')} | "
+            f"log_det={_fmt(summary['mean_log_det'], '.3f')} | "
+            f"kappa={_fmt(summary['mean_kappa'], '.3g')} | "
+            f"k*={_fmt(summary['mean_k_star'], '.2f')} | "
+            f"r_eff={_fmt(summary['mean_reff'], '.3f')}"
+        )
+        return summary
 
     def step(self, closure=None):
         """Apply one SABER-KFAC optimizer step over all tracked modules.

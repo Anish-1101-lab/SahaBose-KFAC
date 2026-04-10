@@ -382,6 +382,10 @@ def run_training_trainer(
     train_out = trainer.train()
     total_time = time.time() - t0
 
+    diag_summary = None
+    if optimizer is not None and hasattr(optimizer, "print_diagnostics_summary"):
+        diag_summary = optimizer.print_diagnostics_summary()
+
     vm = metrics_cb
     return {
         "train_losses": vm.train_losses,
@@ -393,6 +397,7 @@ def run_training_trainer(
         "final_val_loss": vm.val_losses[-1] if vm.val_losses else 0.0,
         "final_val_ppl": vm.val_ppls[-1] if vm.val_ppls else 0.0,
         "trainer_reported_train_loss": getattr(train_out, "training_loss", None),
+        "diagnostics_summary": diag_summary,
     }
 
 

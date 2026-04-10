@@ -190,6 +190,7 @@ class Flickr30kCaptionDataset(Dataset):
 
         pixel_values = encoding["pixel_values"].squeeze(0)  # (3, H, W)
         input_ids = encoding["input_ids"].squeeze(0)  # (seq_len,)
+        attention_mask = encoding["attention_mask"].squeeze(0)  # (seq_len,)
 
         # Labels = input_ids with padding masked to -100
         # The model's forward() shifts labels by one internally (CLM convention).
@@ -199,6 +200,7 @@ class Flickr30kCaptionDataset(Dataset):
         return {
             "pixel_values": pixel_values,
             "input_ids": input_ids,
+            "attention_mask": attention_mask,
             "labels": labels,
         }
 
@@ -309,16 +311,14 @@ def compute_bleu(
         for ref_idx in range(CAPTIONS_PER_IMAGE)
     ]
 
-    bleu = sacrebleu.corpus_bleu(hypotheses, refs_transposed)
-    # corpus_bleu returns a single BLEU object; individual n-gram precisions
-    # are in bleu.precisions[0..3] (1-gram through 4-gram).
-    model.train()
-    return {
-        "bleu1": bleu.precisions[0],
-        "bleu2": bleu.precisions[1],
-        "bleu3": bleu.precisions[2],
-        "bleu4": bleu.score,  # bleu.score is the geometric mean = BLEU-4
+    bleu_scores = {
+        f"bleu{n}": sacrebleu.metrics.BLEU(max_ngram_order=n).corpus_score(
+            hypotheses, refs_transposed
+        ).score
+        for n in range(1, 5)
     }
+    model.train()
+    return bleu_scores
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -507,7 +507,11 @@ def run_training(
         optimizers=optimizers,
     )
 
-    # Attach profiler to whichever optimizer Trainer ends up using
+    # Attach profiler to whichever optimizer Trainer ends up using.
+    # For AdamW, Trainer creates the optimizer lazily, so create it now before attaching.
+    if not is_saber and trainer.optimizer is None:
+        trainer.create_optimizer()
+
     active_opt = optimizer if is_saber else trainer.optimizer
     if active_opt is not None:
         profiler.attach_optimizer(active_opt)
