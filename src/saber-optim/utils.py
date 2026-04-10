@@ -73,11 +73,21 @@ class KFACUtils:
             g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
 
             k_h, k_w = layer.kernel_size
+            padding = layer.padding
+            if isinstance(padding, str):
+                if padding == "valid":
+                    padding = (0, 0)
+                elif padding == "same":
+                    # Approximate symmetric padding for factor extraction.
+                    # This matches the common odd-kernel case used by vision models.
+                    padding = (k_h // 2, k_w // 2)
+                else:
+                    raise ValueError(f"Unsupported Conv2d padding mode: {padding}")
             a_unfolded = F.unfold(
                 a,
                 kernel_size=(k_h, k_w),
                 dilation=layer.dilation,
-                padding=layer.padding,
+                padding=padding,
                 stride=layer.stride,
             )
             a_expanded = a_unfolded.transpose(1, 2).reshape(-1, a_unfolded.size(1))

@@ -180,7 +180,26 @@ def _mean_or_none(values):
     return sum(values) / len(values)
 
 
+def unwrap_optimizer(optimizer):
+    """
+    Walk through common Trainer / Accelerate optimizer wrappers and return the
+    underlying optimizer instance that actually owns diagnostic state.
+    """
+    current = optimizer
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if hasattr(current, "diagnostics_history"):
+            return current
+        next_opt = getattr(current, "optimizer", None)
+        if next_opt is None:
+            return current
+        current = next_opt
+    return optimizer
+
+
 def summarize_optimizer_diagnostics(optimizer) -> dict:
+    optimizer = unwrap_optimizer(optimizer)
     history = getattr(optimizer, "diagnostics_history", None)
     if not history:
         return {
@@ -196,6 +215,23 @@ def summarize_optimizer_diagnostics(optimizer) -> dict:
         "mean_k_star": _mean_or_none([d.get("k_star") for d in history]),
         "mean_log_det": _mean_or_none([d.get("log_det") for d in history]),
     }
+
+
+def format_optimizer_diagnostics(diag_summary: dict) -> str:
+    diag_count = int(diag_summary.get("diagnostics_count") or 0)
+    if diag_count <= 0:
+        return "Diagnostics: n/a"
+
+    mean_kappa = diag_summary.get("mean_kappa")
+    mean_k_star = diag_summary.get("mean_k_star")
+    mean_log_det = diag_summary.get("mean_log_det")
+    kappa_str = f"{mean_kappa:.4g}" if mean_kappa is not None else "n/a"
+    k_star_str = f"{mean_k_star:.3f}" if mean_k_star is not None else "n/a"
+    log_det_str = f"{mean_log_det:.4g}" if mean_log_det is not None else "n/a"
+    return (
+        f"Diagnostics ({diag_count}): "
+        f"kappa={kappa_str} | k*={k_star_str} | log_det={log_det_str}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1151,7 +1187,7 @@ def main():
             model=model,
             args=training_args,
             train_dataset=train_dataset,
-            eval_dataset=None,  # we pass eval_data separately
+            eval_dataset=eval_data,
             data_collator=collate_fn_clip,
             # Custom constructor args:
             wrapper=wrapper,
@@ -1244,16 +1280,7 @@ def main():
             print(
                 f"    Peak VRAM: {m['peak_vram_mb']:.1f} MB ({m.get('vram_backend', 'gpu')})"
             )
-        if m.get("diagnostics_count", 0) > 0:
-            kappa = m.get("mean_kappa")
-            kstar = m.get("mean_k_star")
-            logdet = m.get("mean_log_det")
-            kappa_str = f"{kappa:.4g}" if kappa is not None else "n/a"
-            kstar_str = f"{kstar:.3f}" if kstar is not None else "n/a"
-            logdet_str = f"{logdet:.4g}" if logdet is not None else "n/a"
-            print(
-                f"    Mean kappa={kappa_str} | Mean k*={kstar_str} | Mean log_det={logdet_str}"
-            )
+        print(f"    {format_optimizer_diagnostics(m)}")
     print(f"{'=' * 70}")
 
     plot_results(all_results)

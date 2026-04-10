@@ -66,6 +66,7 @@ from transformers import (
 from profiler_toolbox import create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
 from train_script_utils import parse_runtime_args_with_profiler, plot_two_panel_metrics
+from train_text_retrieval import format_optimizer_diagnostics, summarize_optimizer_diagnostics
 
 # ═══════════════════════════════════════════════════════════════════════════
 # CONFIG
@@ -521,6 +522,7 @@ def run_training(
     total_time = time.time() - t0
 
     cb = metrics_cb
+    diag_summary = summarize_optimizer_diagnostics(active_opt)
     return {
         "train_losses": cb.train_losses,
         "step_times": cb.step_times,
@@ -529,6 +531,10 @@ def run_training(
         "final_bleu4": cb.bleu_scores[-1]["bleu4"] if cb.bleu_scores else 0.0,
         "final_bleu1": cb.bleu_scores[-1]["bleu1"] if cb.bleu_scores else 0.0,
         "trainer_loss": getattr(train_out, "training_loss", None),
+        "diagnostics_count": diag_summary["diagnostics_count"],
+        "mean_kappa": diag_summary["mean_kappa"],
+        "mean_k_star": diag_summary["mean_k_star"],
+        "mean_log_det": diag_summary["mean_log_det"],
     }
 
 

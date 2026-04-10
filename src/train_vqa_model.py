@@ -30,6 +30,7 @@ from transformers import ViltProcessor, ViltForQuestionAnswering
 from profiler_toolbox import create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
 from train_script_utils import parse_runtime_args_with_profiler, plot_two_panel_metrics
+from train_text_retrieval import format_optimizer_diagnostics, summarize_optimizer_diagnostics
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # CONFIG
@@ -297,6 +298,7 @@ def run_training(model, train_loader, val_loader, optimizer, device, profiler):
         print(f"Epoch {epoch} done | Val Loss {vl:.4f} | Val Acc {va:.2f}% | Time {epoch_time:.1f}s")
 
     total_time = time.time() - start
+    diag_summary = summarize_optimizer_diagnostics(optimizer)
     return {
         "train_losses": train_losses,
         "val_losses": val_losses,
@@ -305,6 +307,10 @@ def run_training(model, train_loader, val_loader, optimizer, device, profiler):
         "total_time": total_time,
         "final_val_acc": val_accs[-1] if val_accs else 0.0,
         "final_val_loss": val_losses[-1] if val_losses else 0.0,
+        "diagnostics_count": diag_summary["diagnostics_count"],
+        "mean_kappa": diag_summary["mean_kappa"],
+        "mean_k_star": diag_summary["mean_k_star"],
+        "mean_log_det": diag_summary["mean_log_det"],
     }
 
 
