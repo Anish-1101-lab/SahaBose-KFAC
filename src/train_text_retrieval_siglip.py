@@ -1,125 +1,232 @@
 """
 Text-Image Retrieval: SigLIP on Flickr30k
 =========================================
-Fine-tunes SigLIP on Flickr30k for bidirectional image-text retrieval.
+Fine-tunes SigLIP (google/siglip-base-patch16-224) on Flickr30k for
+bidirectional image-text retrieval.
 
-This mirrors `src/train_text_retrieval.py`, but swaps the model family to
-SigLIP. The optimizer stack stays the same; the main changes are model
-loading, feature extraction, and coverage validation for SigLIP-specific
-parameters.
+Unlike CLIP, SigLIP is trained with a sigmoid pairwise classification loss
+rather than symmetric InfoNCE over the batch diagonal. This script is fully
+standalone and keeps the training objective, feature extraction, and reporting
+aligned with SigLIP's native setup.
 """
 
 import argparse
 import copy
+import inspect
 import json
+import os
 import time
-from typing import Optional
+from typing import Any, Optional, Union
 
+import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from datasets import load_dataset
 from torch.utils.data import Dataset
-from transformers import SiglipModel, SiglipProcessor
+from transformers import SiglipModel, SiglipProcessor, Trainer, TrainingArguments
 
-import train_text_retrieval as clip_base
 from profiler_toolbox import add_profiler_cli_args
 from run_utils import prepare_run_dir
 
 
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
 SIGLIP_CHECKPOINT = "google/siglip-base-patch16-224"
-DATASET_NAME = clip_base.DATASET_NAME
-MAX_TRAIN_SAMPLES = clip_base.MAX_TRAIN_SAMPLES
-MAX_VAL_SAMPLES = clip_base.MAX_VAL_SAMPLES
-CAPTIONS_PER_IMAGE = clip_base.CAPTIONS_PER_IMAGE
-CAPTION_FIELD = clip_base.CAPTION_FIELD
 
-EPOCHS = clip_base.EPOCHS
-BATCH_SIZE = clip_base.BATCH_SIZE
-EVAL_BATCH_SIZE = clip_base.EVAL_BATCH_SIZE
-MIXED_PRECISION = clip_base.MIXED_PRECISION
-LOG_INTERVAL = clip_base.LOG_INTERVAL
+DATASET_NAME = "AnyModal/flickr30k"
+MAX_TRAIN_SAMPLES = 1000
+MAX_VAL_SAMPLES = 200
+CAPTIONS_PER_IMAGE = 5
+CAPTION_FIELD = "original_alt_text"
 
-OPTIMIZERS_TO_RUN = clip_base.OPTIMIZERS_TO_RUN
+EPOCHS = 1
+BATCH_SIZE = 32
+EVAL_BATCH_SIZE = 64
+MIXED_PRECISION = "bf16"
+LOG_INTERVAL = 2
 
-ADAMW_LR = clip_base.ADAMW_LR
-ADAMW_WEIGHT_DECAY = clip_base.ADAMW_WEIGHT_DECAY
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac"]
 
-SABER_LR = clip_base.SABER_LR
-SABER_DAMPING = clip_base.SABER_DAMPING
-SABER_UPDATE_FREQ = clip_base.SABER_UPDATE_FREQ
-SABER_MOMENTUM = clip_base.SABER_MOMENTUM
-SABER_WEIGHT_DECAY = clip_base.SABER_WEIGHT_DECAY
-SABER_WARMUP_STEPS = clip_base.SABER_WARMUP_STEPS
-SABER_MAX_FULL_FACTOR_DIM = clip_base.SABER_MAX_FULL_FACTOR_DIM
-SABER_ENABLE_BOSE = clip_base.SABER_ENABLE_BOSE
+# AdamW baseline
+ADAMW_LR = 3e-5
+ADAMW_WEIGHT_DECAY = 0.01
 
-KFAC_LR = clip_base.KFAC_LR
-KFAC_DAMPING = clip_base.KFAC_DAMPING
-KFAC_UPDATE_FREQ = clip_base.KFAC_UPDATE_FREQ
-KFAC_MOMENTUM = clip_base.KFAC_MOMENTUM
-KFAC_WEIGHT_DECAY = clip_base.KFAC_WEIGHT_DECAY
-KFAC_WARMUP_STEPS = clip_base.KFAC_WARMUP_STEPS
-KFAC_MAX_FULL_FACTOR_DIM = clip_base.KFAC_MAX_FULL_FACTOR_DIM
+# SigLIP-specific second-order defaults.
+# These stay conservative because SigLIP is much larger than CLIP ViT-B/32
+# and its native sigmoid objective tends to produce sharper logits.
+SABER_LR = 2e-6
+SABER_DAMPING = 0.3
+SABER_UPDATE_FREQ = 50
+SABER_MOMENTUM = 0.9
+SABER_WEIGHT_DECAY = 0.01
+SABER_WARMUP_STEPS = 100
+SABER_MAX_FULL_FACTOR_DIM = 512
+SABER_ENABLE_BOSE = True
 
-NUM_WORKERS = clip_base.NUM_WORKERS
-PREFETCH_FACTOR = clip_base.PREFETCH_FACTOR
-PIN_MEMORY = clip_base.PIN_MEMORY
+KFAC_LR = 2e-6
+KFAC_DAMPING = 0.3
+KFAC_UPDATE_FREQ = 50
+KFAC_MOMENTUM = 0.9
+KFAC_WEIGHT_DECAY = 0.01
+KFAC_WARMUP_STEPS = 100
+KFAC_MAX_FULL_FACTOR_DIM = 512
 
-SEED = clip_base.SEED
-DEVICE = clip_base.DEVICE
+NUM_WORKERS = min(4, os.cpu_count() or 1)
+PREFETCH_FACTOR = 2
+PIN_MEMORY = True
+
+SEED = 1
+DEVICE = "auto"
 SAVE_PLOT = "flickr_siglip_comparison.png"
 SAVE_METRICS = "flickr_siglip_metrics.json"
 
-OPTIMIZER_COLORS = clip_base.OPTIMIZER_COLORS
+OPTIMIZER_COLORS = {
+    "adamw": "#3498DB",
+    "kfac": "#F39C12",
+    "saber": "#2ECC71",
+}
 
 
-class Flickr30kSiglipDataset(Dataset):
-    """
-    Wraps AnyModal/flickr30k for SigLIP training.
+# ---------------------------------------------------------------------------
+# Grad norm + diagnostics helpers
+# ---------------------------------------------------------------------------
 
-    Each row (1 image, 5 captions) is expanded to 5 (image, caption) pairs.
-    The processor decides the token length, so we read it from the tokenizer
-    instead of hard-coding CLIP's 77-token context length.
-    """
 
-    def __init__(self, hf_dataset, processor: SiglipProcessor):
-        self.processor = processor
-        self.max_length = getattr(processor.tokenizer, "model_max_length", 64)
-        self.pairs: list[tuple] = []
-        for item in hf_dataset:
-            img = item["image"].convert("RGB")
-            captions = item[CAPTION_FIELD]
-            if isinstance(captions, str):
-                captions = [captions]
-            for cap in captions[:CAPTIONS_PER_IMAGE]:
-                self.pairs.append((img, cap))
+def compute_grad_norm(model: nn.Module) -> float:
+    total_sq = 0.0
+    for p in model.parameters():
+        if p.grad is not None:
+            total_sq += p.grad.detach().float().norm(2).item() ** 2
+    return total_sq**0.5
 
-    def __len__(self):
-        return len(self.pairs)
 
-    def __getitem__(self, idx):
-        image, caption = self.pairs[idx]
-        enc = self.processor(
-            images=image,
-            text=caption,
-            padding="max_length",
-            truncation=True,
-            max_length=self.max_length,
-            return_tensors="pt",
-        )
-        return {k: v.squeeze(0) for k, v in enc.items()}
+def _mean_or_none(values):
+    values = [float(v) for v in values if v is not None]
+    if not values:
+        return None
+    return sum(values) / len(values)
+
+
+def unwrap_optimizer(optimizer):
+    current = optimizer
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if hasattr(current, "diagnostics_history"):
+            return current
+        next_opt = getattr(current, "optimizer", None)
+        if next_opt is None:
+            return current
+        current = next_opt
+    return optimizer
+
+
+def summarize_optimizer_diagnostics(optimizer) -> dict:
+    optimizer = unwrap_optimizer(optimizer)
+    history = getattr(optimizer, "diagnostics_history", None)
+    if not history:
+        return {
+            "diagnostics_count": 0,
+            "mean_kappa": None,
+            "mean_k_star": None,
+            "mean_log_det": None,
+        }
+
+    return {
+        "diagnostics_count": len(history),
+        "mean_kappa": _mean_or_none([d.get("kappa") for d in history]),
+        "mean_k_star": _mean_or_none([d.get("k_star") for d in history]),
+        "mean_log_det": _mean_or_none([d.get("log_det") for d in history]),
+    }
+
+
+def format_optimizer_diagnostics(diag_summary: dict) -> str:
+    diag_count = int(diag_summary.get("diagnostics_count") or 0)
+    if diag_count <= 0:
+        return "Diagnostics: n/a"
+
+    mean_kappa = diag_summary.get("mean_kappa")
+    mean_k_star = diag_summary.get("mean_k_star")
+    mean_log_det = diag_summary.get("mean_log_det")
+    kappa_str = f"{mean_kappa:.4g}" if mean_kappa is not None else "n/a"
+    k_star_str = f"{mean_k_star:.3f}" if mean_k_star is not None else "n/a"
+    log_det_str = f"{mean_log_det:.4g}" if mean_log_det is not None else "n/a"
+    return (
+        f"Diagnostics ({diag_count}): "
+        f"kappa={kappa_str} | k*={k_star_str} | log_det={log_det_str}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# VRAM tracking helpers
+# ---------------------------------------------------------------------------
+
+
+def _bytes_to_mb(n_bytes: Optional[int]) -> Optional[float]:
+    if n_bytes is None:
+        return None
+    return float(n_bytes) / (1024.0 ** 2)
+
+
+def reset_vram_tracking(device: torch.device) -> str:
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats(device)
+        return "cuda"
+
+    if device.type == "mps" and torch.backends.mps.is_available():
+        return "mps"
+
+    return "none"
+
+
+def snapshot_vram_mb(device: torch.device, backend: str) -> dict:
+    if backend == "cuda":
+        return {
+            "current_allocated_mb": _bytes_to_mb(torch.cuda.memory_allocated(device)),
+            "current_reserved_mb": _bytes_to_mb(torch.cuda.memory_reserved(device)),
+            "peak_allocated_mb": _bytes_to_mb(torch.cuda.max_memory_allocated(device)),
+            "peak_reserved_mb": _bytes_to_mb(torch.cuda.max_memory_reserved(device)),
+        }
+
+    if backend == "mps":
+        current_allocated = None
+        driver_allocated = None
+        if hasattr(torch.mps, "current_allocated_memory"):
+            current_allocated = torch.mps.current_allocated_memory()
+        if hasattr(torch.mps, "driver_allocated_memory"):
+            driver_allocated = torch.mps.driver_allocated_memory()
+        return {
+            "current_allocated_mb": _bytes_to_mb(current_allocated),
+            "current_reserved_mb": _bytes_to_mb(driver_allocated),
+            "peak_allocated_mb": None,
+            "peak_reserved_mb": None,
+        }
+
+    return {
+        "current_allocated_mb": None,
+        "current_reserved_mb": None,
+        "peak_allocated_mb": None,
+        "peak_reserved_mb": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Retrieval wrapper
+# ---------------------------------------------------------------------------
 
 
 class SiglipRetrievalWrapper:
     """
-    Feature extraction + score matrix helper for SigLIP.
+    Shared feature extraction and score helpers for SigLIP.
 
-    In the local Transformers version used by this repo, SigLIP's
-    `get_image_features()` / `get_text_features()` return a
+    In the local Transformers version used by this repo,
+    `get_image_features()` / `get_text_features()` may return a
     BaseModelOutputWithPooling rather than the final embedding tensor.
-    We therefore unwrap `pooler_output` manually and normalize it to match
-    SigLIP's forward pass.
+    We unwrap `pooler_output` manually and normalize features to mirror
+    the SigLIP forward pass.
     """
 
     def __init__(
@@ -166,23 +273,31 @@ class SiglipRetrievalWrapper:
         input_ids: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        img_f = self.get_image_features(pixel_values)
-        txt_f = self.get_text_features(input_ids, attention_mask)
-        scale = self.model.logit_scale.exp().clamp(max=100.0)
-        scores = scale * (img_f @ txt_f.T)
+        image_embeds = self.get_image_features(pixel_values)
+        text_embeds = self.get_text_features(input_ids, attention_mask)
+        return self.score_from_features(image_embeds, text_embeds)
+
+    def score_from_features(
+        self,
+        image_embeds: torch.Tensor,
+        text_embeds: torch.Tensor,
+    ) -> torch.Tensor:
+        logits = torch.matmul(image_embeds, text_embeds.T)
+        logits = logits * self.model.logit_scale.exp()
         logit_bias = getattr(self.model, "logit_bias", None)
         if logit_bias is not None:
-            scores = scores + logit_bias
-        return scores
+            logits = logits + logit_bias
+        return logits
 
     def encode_images(self, images) -> torch.Tensor:
         enc = self.processor(images=images, return_tensors="pt")
         return self.get_image_features(enc["pixel_values"].to(self.device))
 
     def encode_texts(self, texts) -> torch.Tensor:
+        # SigLIP was trained with max-length padded text inputs.
         enc = self.processor(
             text=texts,
-            padding=True,
+            padding="max_length",
             truncation=True,
             max_length=self.max_length,
             return_tensors="pt",
@@ -196,17 +311,96 @@ class SiglipRetrievalWrapper:
         )
 
 
+# ---------------------------------------------------------------------------
+# Dataset + collation
+# ---------------------------------------------------------------------------
+
+
+class Flickr30kSiglipDataset(Dataset):
+    def __init__(self, hf_dataset, processor: SiglipProcessor):
+        self.processor = processor
+        self.max_length = getattr(processor.tokenizer, "model_max_length", 64)
+        self.pairs: list[tuple] = []
+        for item in hf_dataset:
+            img = item["image"].convert("RGB")
+            captions = item[CAPTION_FIELD]
+            if isinstance(captions, str):
+                captions = [captions]
+            for cap in captions[:CAPTIONS_PER_IMAGE]:
+                self.pairs.append((img, cap))
+
+    def __len__(self):
+        return len(self.pairs)
+
+    def __getitem__(self, idx):
+        image, caption = self.pairs[idx]
+        enc = self.processor(
+            images=image,
+            text=caption,
+            padding="max_length",
+            truncation=True,
+            max_length=self.max_length,
+            return_tensors="pt",
+        )
+        return {k: v.squeeze(0) for k, v in enc.items()}
+
+
+class Flickr30kEvalDataset:
+    def __init__(self, hf_dataset):
+        self.images: list = []
+        self.captions: list[str] = []
+        self.img2caps: dict[int, list[int]] = {}
+
+        for item in hf_dataset:
+            img_idx = len(self.images)
+            self.images.append(item["image"].convert("RGB"))
+            cap_indices = []
+            captions = item[CAPTION_FIELD]
+            if isinstance(captions, str):
+                captions = [captions]
+            for cap in captions[:CAPTIONS_PER_IMAGE]:
+                cap_indices.append(len(self.captions))
+                self.captions.append(cap)
+            self.img2caps[img_idx] = cap_indices
+
+    def n_images(self):
+        return len(self.images)
+
+    def n_captions(self):
+        return len(self.captions)
+
+
+def collate_fn_siglip(batch: list[dict]) -> dict:
+    return {k: torch.stack([item[k] for item in batch]) for k in batch[0]}
+
+
+# ---------------------------------------------------------------------------
+# SigLIP loss + evaluation
+# ---------------------------------------------------------------------------
+
+
+def siglip_pairwise_loss(logits_per_text: torch.Tensor) -> torch.Tensor:
+    """
+    Native SigLIP image-text loss.
+
+    Each text-image pair in the batch is treated as a binary classification
+    target: diagonal entries are positives, off-diagonals are negatives.
+    This matches the loss implemented in `transformers.SiglipModel.forward`.
+    """
+    eye = torch.eye(logits_per_text.size(0), device=logits_per_text.device)
+    signs = -torch.ones_like(logits_per_text) + 2 * eye
+    loglik = F.logsigmoid(signs * logits_per_text)
+    return (-torch.sum(loglik, dim=-1)).mean()
+
+
 @torch.no_grad()
-def run_recall_eval_siglip(
+def run_recall_eval(
     wrapper: SiglipRetrievalWrapper,
-    eval_data: clip_base.Flickr30kEvalDataset,
+    eval_data: Flickr30kEvalDataset,
     device: torch.device,
     use_amp: bool,
     amp_dtype,
 ) -> dict:
-    """
-    SigLIP variant of Recall@K evaluation.
-    """
     _ = device, use_amp, amp_dtype
     wrapper.model.eval()
     n_img = eval_data.n_images()
@@ -228,11 +422,7 @@ def run_recall_eval_siglip(
         ]
     )
 
-    scale = wrapper.model.logit_scale.exp().clamp(max=100.0)
-    scores = scale * (img_feats @ txt_feats.T)
-    logit_bias = getattr(wrapper.model, "logit_bias", None)
-    if logit_bias is not None:
-        scores = scores + logit_bias
+    scores = wrapper.score_from_features(img_feats, txt_feats)
 
     ks = [1, 5, 10]
     i2t_hits = {k: 0 for k in ks}
@@ -262,11 +452,12 @@ def run_recall_eval_siglip(
     }
 
 
+# ---------------------------------------------------------------------------
+# SABER coverage validation
+# ---------------------------------------------------------------------------
+
+
 def validate_saber_coverage_siglip(model: SiglipModel):
-    """
-    Checks all trainable params are covered by SABER's registry or by the
-    intentional fallback update path.
-    """
     supported = set()
     for module in model.modules():
         if isinstance(
@@ -299,15 +490,68 @@ def validate_saber_coverage_siglip(model: SiglipModel):
         raise ValueError(f"Unsupported trainable params ({len(uncovered)}): {preview}")
 
 
-class SiglipTrainer(clip_base.CLIPTrainer):
-    """
-    Reuses the retrieval Trainer flow, but swaps evaluation and the optimizer
-    coverage check to SigLIP-aware versions.
-    """
+# ---------------------------------------------------------------------------
+# Trainer
+# ---------------------------------------------------------------------------
+
+
+class SiglipTrainer(Trainer):
+    def __init__(
+        self,
+        *args,
+        wrapper: SiglipRetrievalWrapper,
+        opt_name: str,
+        use_amp: bool,
+        amp_dtype,
+        grad_norms: list,
+        eval_data: Optional[Flickr30kEvalDataset] = None,
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        self.wrapper = wrapper
+        if eval_data is None and isinstance(self.eval_dataset, Flickr30kEvalDataset):
+            eval_data = self.eval_dataset
+        self.eval_data = eval_data
+        self.opt_name = opt_name
+        self.use_amp = use_amp
+        self.amp_dtype = amp_dtype
+        self.grad_norms = grad_norms
+
+    def compute_loss(
+        self,
+        model: nn.Module,
+        inputs: dict,
+        return_outputs: bool = False,
+        num_items_in_batch: Optional[Union[torch.Tensor, int]] = None,
+    ):
+        _ = model, num_items_in_batch
+        text_embeds = self.wrapper.get_text_features(
+            inputs["input_ids"],
+            inputs.get("attention_mask"),
+        )
+        image_embeds = self.wrapper.get_image_features(inputs["pixel_values"])
+        logits_per_text = torch.matmul(text_embeds, image_embeds.T)
+        logits_per_text = logits_per_text * self.wrapper.model.logit_scale.exp()
+        logit_bias = getattr(self.wrapper.model, "logit_bias", None)
+        if logit_bias is not None:
+            logits_per_text = logits_per_text + logit_bias
+        loss = siglip_pairwise_loss(logits_per_text)
+        outputs = {"logits_per_text": logits_per_text, "logits_per_image": logits_per_text.T}
+        return (loss, outputs) if return_outputs else loss
+
+    def training_step(
+        self,
+        model: nn.Module,
+        inputs: dict,
+        num_items_in_batch: Optional[Any] = None,
+    ) -> torch.Tensor:
+        loss = super().training_step(model, inputs, num_items_in_batch)
+        self.grad_norms.append(compute_grad_norm(self.wrapper.model))
+        return loss
 
     def create_optimizer(self):
         if self.opt_name == "adamw":
-            return super(clip_base.CLIPTrainer, self).create_optimizer()
+            return super().create_optimizer()
 
         from saber_optim_loader import load_saber_kfac
 
@@ -353,34 +597,20 @@ class SiglipTrainer(clip_base.CLIPTrainer):
 
         raise ValueError(f"Unknown optimizer: {self.opt_name}")
 
-    def compute_loss(
-        self,
-        model: nn.Module,
-        inputs: dict,
-        return_outputs: bool = False,
-        num_items_in_batch=None,
-    ):
-        scores = self.wrapper.score_matrix(
-            inputs["pixel_values"],
-            inputs["input_ids"],
-            inputs.get("attention_mask"),
-        )
-        loss = clip_base.contrastive_loss(scores)
-        return (loss, scores) if return_outputs else loss
-
     def evaluate(
         self,
         eval_dataset=None,
         ignore_keys=None,
         metric_key_prefix: str = "eval",
     ) -> dict:
+        _ = eval_dataset, ignore_keys, metric_key_prefix
         if self.eval_data is None:
             raise ValueError(
                 "SiglipTrainer.evaluate requires eval_data (Flickr30kEvalDataset). "
                 "Pass eval_data=... when constructing SiglipTrainer."
             )
 
-        metrics = run_recall_eval_siglip(
+        metrics = run_recall_eval(
             self.wrapper,
             self.eval_data,
             self.args.device,
@@ -394,6 +624,151 @@ class SiglipTrainer(clip_base.CLIPTrainer):
         return metrics
 
 
+# ---------------------------------------------------------------------------
+# Training args + plotting
+# ---------------------------------------------------------------------------
+
+
+def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments, dict]:
+    training_args_init_params = inspect.signature(TrainingArguments.__init__).parameters
+    eval_strategy_key = (
+        "evaluation_strategy"
+        if "evaluation_strategy" in training_args_init_params
+        else "eval_strategy"
+    )
+
+    common = dict(
+        output_dir=str(run_dir),
+        num_train_epochs=EPOCHS,
+        per_device_train_batch_size=BATCH_SIZE,
+        per_device_eval_batch_size=EVAL_BATCH_SIZE,
+        dataloader_num_workers=NUM_WORKERS,
+        dataloader_pin_memory=PIN_MEMORY,
+        bf16=(MIXED_PRECISION == "bf16"),
+        fp16=(MIXED_PRECISION == "fp16"),
+        logging_strategy="steps",
+        logging_steps=LOG_INTERVAL,
+        save_strategy="no",
+        report_to="none",
+        remove_unused_columns=False,
+        label_names=[],
+        max_grad_norm=0.0,
+        seed=SEED,
+    )
+    common[eval_strategy_key] = "epoch"
+
+    if opt_name == "adamw":
+        args = TrainingArguments(
+            learning_rate=ADAMW_LR,
+            weight_decay=ADAMW_WEIGHT_DECAY,
+            lr_scheduler_type="cosine",
+            **common,
+        )
+        hp = {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY}
+    elif opt_name == "saber":
+        args = TrainingArguments(
+            learning_rate=SABER_LR,
+            lr_scheduler_type="constant",
+            **common,
+        )
+        hp = {
+            "lr": SABER_LR,
+            "damping": SABER_DAMPING,
+            "update_freq": SABER_UPDATE_FREQ,
+            "momentum": SABER_MOMENTUM,
+            "weight_decay": SABER_WEIGHT_DECAY,
+            "warmup_steps": SABER_WARMUP_STEPS,
+            "enable_bose": SABER_ENABLE_BOSE,
+            "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
+        }
+    elif opt_name == "kfac":
+        args = TrainingArguments(
+            learning_rate=KFAC_LR,
+            lr_scheduler_type="constant",
+            **common,
+        )
+        hp = {
+            "lr": KFAC_LR,
+            "damping": KFAC_DAMPING,
+            "update_freq": KFAC_UPDATE_FREQ,
+            "momentum": KFAC_MOMENTUM,
+            "weight_decay": KFAC_WEIGHT_DECAY,
+            "warmup_steps": KFAC_WARMUP_STEPS,
+            "enable_bose": False,
+            "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
+        }
+    else:
+        raise ValueError(f"Unknown optimizer: {opt_name}")
+
+    return args, hp
+
+
+def plot_results(all_results: dict, save_plot: str):
+    fig, (ax_loss, ax_recall) = plt.subplots(1, 2, figsize=(14, 5))
+    fig.patch.set_facecolor("white")
+
+    for run_key, metrics in all_results.items():
+        opt = run_key.split("_", 1)[1] if "_" in run_key else run_key
+        color = OPTIMIZER_COLORS.get(opt, "#888888")
+        label = run_key.upper().replace("_", " ")
+
+        tl = metrics.get("train_losses", [])
+        if tl:
+            ax_loss.plot(
+                range(1, len(tl) + 1), tl, color=color, linewidth=2.0, label=label
+            )
+
+        vm = metrics.get("val_metrics_per_epoch", [])
+        if vm:
+            epochs = range(1, len(vm) + 1)
+            ax_recall.plot(
+                epochs,
+                [m["eval_i2t_r1"] for m in vm],
+                color=color,
+                linewidth=2.0,
+                marker="o",
+                label=f"{label} I->T",
+            )
+            ax_recall.plot(
+                epochs,
+                [m["eval_t2i_r1"] for m in vm],
+                color=color,
+                linewidth=2.0,
+                marker="s",
+                alpha=0.6,
+                label=f"{label} T->I",
+            )
+
+    ax_loss.set_title("Training Loss (SigLIP Pairwise)")
+    ax_loss.set_xlabel("Log Step")
+    ax_loss.set_ylabel("Sigmoid Pairwise Loss")
+    ax_recall.set_title("Validation Recall@1")
+    ax_recall.set_xlabel("Epoch")
+    ax_recall.set_ylabel("Recall (%)")
+
+    for ax in (ax_loss, ax_recall):
+        ax.grid(alpha=0.3)
+        ax.minorticks_on()
+        ax.grid(which="minor", alpha=0.15)
+        if ax.lines:
+            ax.legend(fontsize=8)
+
+    fig.suptitle(
+        "Flickr30k Retrieval: SigLIP x Optimizer Comparison",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.savefig(save_plot, dpi=200, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print(f"\nPlot saved -> {save_plot}")
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
 def parse_runtime_args():
     parser = argparse.ArgumentParser(
         description="Flickr30k SigLIP retrieval fine-tuning (HF Trainer)"
@@ -404,12 +779,12 @@ def parse_runtime_args():
 
 def main():
     args = parse_runtime_args()
+    _ = args
     run_dir = prepare_run_dir("flickr_siglip_trainer")
     print(f"Run directory: {run_dir}")
 
     save_plot = str(run_dir / "flickr_siglip_comparison.png")
     save_metrics = str(run_dir / "flickr_siglip_metrics.json")
-    clip_base.SAVE_PLOT = save_plot
 
     torch.manual_seed(SEED)
     if torch.cuda.is_available():
@@ -441,7 +816,7 @@ def main():
     print(f"Parameters: {total:,} total, {trainable:,} trainable")
 
     train_dataset = Flickr30kSiglipDataset(raw_train, processor)
-    eval_data = clip_base.Flickr30kEvalDataset(raw_val)
+    eval_data = Flickr30kEvalDataset(raw_val)
     print(f"Train pairs: {len(train_dataset):,}")
 
     amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(MIXED_PRECISION)
@@ -462,7 +837,7 @@ def main():
         model = copy.deepcopy(base_model)
         wrapper = SiglipRetrievalWrapper(model, processor, device)
 
-        training_args, hp = clip_base.build_training_args(opt_name, run_dir / run_key)
+        training_args, hp = build_training_args(opt_name, run_dir / run_key)
         print("  Hyperparams:")
         for k, v in sorted(hp.items()):
             print(f"    {k}: {v}")
@@ -474,7 +849,7 @@ def main():
             args=training_args,
             train_dataset=train_dataset,
             eval_dataset=eval_data,
-            data_collator=clip_base.collate_fn_clip,
+            data_collator=collate_fn_siglip,
             wrapper=wrapper,
             eval_data=eval_data,
             opt_name=opt_name,
@@ -483,32 +858,23 @@ def main():
             grad_norms=grad_norms,
         )
 
-        vram_backend = clip_base.reset_vram_tracking(device)
-        vram_start = clip_base.snapshot_vram_mb(device, vram_backend)
+        vram_backend = reset_vram_tracking(device)
+        vram_start = snapshot_vram_mb(device, vram_backend)
 
         start = time.time()
         trainer.train()
         total_time = time.time() - start
 
         final_metrics = trainer.evaluate()
-        vram_end = clip_base.snapshot_vram_mb(device, vram_backend)
+        vram_end = snapshot_vram_mb(device, vram_backend)
         peak_vram_mb = vram_end.get("peak_allocated_mb")
         if peak_vram_mb is None:
             peak_vram_mb = vram_end.get("current_allocated_mb")
 
+        diag_summary = summarize_optimizer_diagnostics(trainer.optimizer)
         vram_suffix = (
             f"  Peak VRAM {peak_vram_mb:.1f} MB" if peak_vram_mb is not None else ""
         )
-        diag_summary = clip_base.summarize_optimizer_diagnostics(trainer.optimizer)
-        diag_count = diag_summary["diagnostics_count"]
-        if diag_count > 0:
-            mean_kappa_str = f"{diag_summary['mean_kappa']:.4g}" if diag_summary["mean_kappa"] is not None else "n/a"
-            mean_k_star_str = f"{diag_summary['mean_k_star']:.3f}" if diag_summary["mean_k_star"] is not None else "n/a"
-            mean_log_det_str = f"{diag_summary['mean_log_det']:.4g}" if diag_summary["mean_log_det"] is not None else "n/a"
-        else:
-            mean_kappa_str = "n/a"
-            mean_k_star_str = "n/a"
-            mean_log_det_str = "n/a"
 
         print(
             f"\n[{run_key}] "
@@ -516,10 +882,7 @@ def main():
             f"T2I R@1 {final_metrics['eval_t2i_r1']:.1f}%  "
             f"Time {total_time:.1f}s{vram_suffix}"
         )
-        if diag_count > 0:
-            print(
-                f"    Diag means ({diag_count}): kappa={mean_kappa_str} | k*={mean_k_star_str} | log_det={mean_log_det_str}"
-            )
+        print(f"    {format_optimizer_diagnostics(diag_summary)}")
 
         train_losses = [
             entry["loss"] for entry in trainer.state.log_history if "loss" in entry
@@ -534,7 +897,7 @@ def main():
             "vram_start_mb": vram_start,
             "vram_end_mb": vram_end,
             "peak_vram_mb": peak_vram_mb,
-            "diagnostics_count": diag_count,
+            "diagnostics_count": diag_summary["diagnostics_count"],
             "mean_kappa": diag_summary["mean_kappa"],
             "mean_k_star": diag_summary["mean_k_star"],
             "mean_log_det": diag_summary["mean_log_det"],
@@ -558,8 +921,14 @@ def main():
             f"{m.get('final_i2t_r10', 0):>9.1f}%  "
             f"{m['total_time']:>9.1f}s"
         )
+        if m.get("peak_vram_mb") is not None:
+            print(
+                f"    Peak VRAM: {m['peak_vram_mb']:.1f} MB ({m.get('vram_backend', 'gpu')})"
+            )
+        print(f"    {format_optimizer_diagnostics(m)}")
+    print(f"{'=' * 70}")
 
-    clip_base.plot_results(all_results)
+    plot_results(all_results, save_plot)
 
     with open(save_metrics, "w", encoding="utf-8") as f:
         json.dump(all_results, f, indent=2)

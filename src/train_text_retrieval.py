@@ -1,4 +1,4 @@
-﻿"""
+﻿﻿"""
 Text-Image Retrieval: CLIP on Flickr30k  â€”  HuggingFace Trainer API
 =====================================================================
 Fine-tunes CLIP (openai/clip-vit-base-patch32) on Flickr30k for bidirectional
@@ -94,41 +94,41 @@ from run_utils import prepare_run_dir
 CLIP_CHECKPOINT = "openai/clip-vit-base-patch32"
 
 DATASET_NAME = "AnyModal/flickr30k"
-MAX_TRAIN_SAMPLES = 1000
+MAX_TRAIN_SAMPLES = 1000      # Keep small for fast iteration
 MAX_VAL_SAMPLES = 200
 CAPTIONS_PER_IMAGE = 5
 CAPTION_FIELD = "original_alt_text"
 
 EPOCHS = 1
-BATCH_SIZE = 16
+BATCH_SIZE = 32
 EVAL_BATCH_SIZE = 64
-MIXED_PRECISION = "bf16"  # "none" | "bf16" | "fp16"
-LOG_INTERVAL = 2  # log every N optimizer steps
+MIXED_PRECISION = "bf16"
+LOG_INTERVAL = 2
 
 OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac"]
 
-# AdamW â€” passed through TrainingArguments
-ADAMW_LR = 5e-5
+# AdamW baseline
+ADAMW_LR = 3e-5
 ADAMW_WEIGHT_DECAY = 0.01
 
-# SABER-KFAC â€” built in create_optimizer(), bypasses TrainingArguments lr
-SABER_LR = 5e-5
-SABER_DAMPING = 0.4
-SABER_UPDATE_FREQ = 50
-SABER_MOMENTUM = 0.7
-SABER_WEIGHT_DECAY = 0.1
-SABER_WARMUP_STEPS = 50
-SABER_MAX_FULL_FACTOR_DIM = 1024
+# SABER — optimized for contrastive learning
+SABER_LR = 2e-5              # Match AdamW (lower damping compensates)
+SABER_DAMPING = 0.2         # ↓ 10x from 0.1 (CRITICAL FIX)
+SABER_UPDATE_FREQ = 50      # ↑ from 50 (more stable with low damping)
+SABER_MOMENTUM = 0.9
+SABER_WEIGHT_DECAY = 0.01
+SABER_WARMUP_STEPS = 100      # ~30% of 31 steps/epoch
+SABER_MAX_FULL_FACTOR_DIM = 512  # ↑ from 512 (let large layers use full rank)
 SABER_ENABLE_BOSE = True
 
-# Vanilla KFAC (SABER with bose disabled)
-KFAC_LR = 5e-5
-KFAC_DAMPING = 0.4
+# KFAC baseline
+KFAC_LR = 2e-5
+KFAC_DAMPING = 0.2         # ↓ 20x from 0.1 (even lower without Bose)
 KFAC_UPDATE_FREQ = 50
-KFAC_MOMENTUM = 0.7
-KFAC_WEIGHT_DECAY = 0.1
-KFAC_WARMUP_STEPS = 200
-KFAC_MAX_FULL_FACTOR_DIM = 1024
+KFAC_MOMENTUM = 0.9
+KFAC_WEIGHT_DECAY = 0.01
+KFAC_WARMUP_STEPS = 100
+KFAC_MAX_FULL_FACTOR_DIM = 512
 
 NUM_WORKERS = min(4, os.cpu_count() or 1)
 PREFETCH_FACTOR = 2
@@ -1292,7 +1292,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-

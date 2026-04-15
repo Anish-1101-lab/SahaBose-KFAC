@@ -46,12 +46,12 @@ Requires: torch, transformers, datasets, Pillow, sacrebleu, matplotlib
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import time
-from dataclasses import dataclass, field
-from typing import Optional
 
+import matplotlib.pyplot as plt
 import torch
 from datasets import load_dataset
 from torch.utils.data import Dataset
@@ -63,16 +63,14 @@ from transformers import (
     TrainingArguments,
 )
 
-from profiler_toolbox import create_profiler_session, should_profile_optimizer
+from profiler_toolbox import add_profiler_cli_args, create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
-from train_script_utils import parse_runtime_args_with_profiler, plot_two_panel_metrics
-from train_text_retrieval import format_optimizer_diagnostics, summarize_optimizer_diagnostics
 
 # ═══════════════════════════════════════════════════════════════════════════
 # CONFIG
 # ═══════════════════════════════════════════════════════════════════════════
 
-OPTIMIZERS_TO_RUN = ["adamw", "saber"]
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac"]
 
 MODEL_CHECKPOINT = "microsoft/git-base"
 DATASET_NAME = "AnyModal/flickr30k"
@@ -80,13 +78,13 @@ CAPTION_FIELD = "original_alt_text"  # list[str] of 5 captions per image
 CAPTIONS_PER_IMAGE = 5
 
 # Data
-MAX_TRAIN_SAMPLES = None  # None = all 29K
+MAX_TRAIN_SAMPLES = 2000  # Small-data comparison regime
 MAX_VAL_SAMPLES = 500  # images used for BLEU eval; None = all 1K
 
 # Sequence length
 # GIT tokenises captions; Flickr30k captions average ~11 tokens.
 # 64 tokens covers >99% of captions with headroom.
-MAX_CAPTION_LENGTH = 128
+MAX_CAPTION_LENGTH = 64
 
 # Training
 EPOCHS = 2
@@ -97,9 +95,9 @@ MIXED_PRECISION = "bf16"
 LOG_INTERVAL = 1  # Trainer logging_steps
 
 # Generation (for BLEU eval)
-EVAL_GEN_SAMPLES = 300  # number of val images to generate captions for
-MAX_NEW_TOKENS = 50  # max tokens to generate per image
-NUM_BEAMS = 4  # beam search width; 1 = greedy
+EVAL_GEN_SAMPLES = 500  # evaluate on the full validation subset
+MAX_NEW_TOKENS = 30  # shorter captions fit Flickr30k better
+NUM_BEAMS = 3  # slightly less brittle than wider beam search on small data
 
 # DataLoader
 NUM_WORKERS = min(4, os.cpu_count() or 1)
@@ -107,18 +105,31 @@ PREFETCH_FACTOR = 2
 PIN_MEMORY = True
 
 # AdamW
-ADAMW_LR = 5e-5
+ADAMW_LR = 2e-5
 ADAMW_WEIGHT_DECAY = 0.01
 
-# SABER-KFAC (for future use)
+# ───────────────────────────────────────────────────────────────────────────
+# SABER — Tuned for causal LM
+# ───────────────────────────────────────────────────────────────────────────
 SABER_LR = 5e-5
 SABER_DAMPING = 0.1
 SABER_UPDATE_FREQ = 50
 SABER_MOMENTUM = 0.9
 SABER_WEIGHT_DECAY = 0.01
-SABER_WARMUP_STEPS = 300
-SABER_MAX_FULL_FACTOR_DIM = 1024
+SABER_WARMUP_STEPS = 100
+SABER_MAX_FULL_FACTOR_DIM = 512
 SABER_ENABLE_BOSE = True
+
+# ───────────────────────────────────────────────────────────────────────────
+# KFAC — Baseline
+# ───────────────────────────────────────────────────────────────────────────
+KFAC_LR = 5e-5
+KFAC_DAMPING = 0.1
+KFAC_UPDATE_FREQ = 50
+KFAC_MOMENTUM = 0.9
+KFAC_WEIGHT_DECAY = 0.01
+KFAC_WARMUP_STEPS = 100
+KFAC_MAX_FULL_FACTOR_DIM = 512
 
 # General
 SEED = 1
@@ -128,8 +139,136 @@ SAVE_METRICS = "flickr_captioning_metrics.json"
 
 OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
+    "kfac": "#F39C12",
     "saber": "#2ECC71",
 }
+
+
+def parse_runtime_args_with_profiler(description: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=description)
+    add_profiler_cli_args(parser)
+    return parser.parse_args()
+
+
+def _mean_or_none(values):
+    values = [float(v) for v in values if v is not None]
+    if not values:
+        return None
+    return sum(values) / len(values)
+
+
+def unwrap_optimizer(optimizer):
+    current = optimizer
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if hasattr(current, "diagnostics_history"):
+            return current
+        next_opt = getattr(current, "optimizer", None)
+        if next_opt is None:
+            return current
+        current = next_opt
+    return optimizer
+
+
+def summarize_optimizer_diagnostics(optimizer) -> dict:
+    optimizer = unwrap_optimizer(optimizer)
+    history = getattr(optimizer, "diagnostics_history", None)
+    if not history:
+        return {
+            "diagnostics_count": 0,
+            "mean_kappa": None,
+            "mean_k_star": None,
+            "mean_log_det": None,
+        }
+
+    return {
+        "diagnostics_count": len(history),
+        "mean_kappa": _mean_or_none([d.get("kappa") for d in history]),
+        "mean_k_star": _mean_or_none([d.get("k_star") for d in history]),
+        "mean_log_det": _mean_or_none([d.get("log_det") for d in history]),
+    }
+
+
+def format_optimizer_diagnostics(diag_summary: dict) -> str:
+    diag_count = int(diag_summary.get("diagnostics_count") or 0)
+    if diag_count <= 0:
+        return "Diagnostics: n/a"
+
+    mean_kappa = diag_summary.get("mean_kappa")
+    mean_k_star = diag_summary.get("mean_k_star")
+    mean_log_det = diag_summary.get("mean_log_det")
+    kappa_str = f"{mean_kappa:.4g}" if mean_kappa is not None else "n/a"
+    k_star_str = f"{mean_k_star:.3f}" if mean_k_star is not None else "n/a"
+    log_det_str = f"{mean_log_det:.4g}" if mean_log_det is not None else "n/a"
+    return (
+        f"Diagnostics ({diag_count}): "
+        f"kappa={kappa_str} | k*={k_star_str} | log_det={log_det_str}"
+    )
+
+
+def plot_two_panel_metrics(
+    series_by_name: dict,
+    *,
+    save_plot: str,
+    suptitle: str,
+    left_metric: str,
+    left_title: str,
+    left_xlabel: str,
+    left_ylabel: str,
+    right_metric: str,
+    right_title: str,
+    right_xlabel: str,
+    right_ylabel: str,
+    optimizer_colors: dict | None = None,
+    default_color: str = "#888888",
+) -> None:
+    fig, (ax_left, ax_right) = plt.subplots(1, 2, figsize=(14, 5))
+    fig.patch.set_facecolor("white")
+
+    for name, metrics in series_by_name.items():
+        color = optimizer_colors.get(name, default_color) if optimizer_colors else default_color
+        left_values = metrics.get(left_metric, [])
+        right_values = metrics.get(right_metric, [])
+
+        if left_values:
+            ax_left.plot(
+                range(1, len(left_values) + 1),
+                left_values,
+                label=name,
+                color=color,
+                linewidth=2.0,
+                alpha=0.9,
+            )
+        if right_values:
+            ax_right.plot(
+                range(1, len(right_values) + 1),
+                right_values,
+                label=name,
+                color=color,
+                linewidth=2.0,
+                marker="o",
+                alpha=0.9,
+            )
+
+    for ax, title, xlabel, ylabel in [
+        (ax_left, left_title, left_xlabel, left_ylabel),
+        (ax_right, right_title, right_xlabel, right_ylabel),
+    ]:
+        ax.set_title(title)
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
+        ax.grid(alpha=0.3)
+        ax.minorticks_on()
+        ax.grid(which="minor", alpha=0.15)
+        if ax.lines:
+            ax.legend()
+
+    fig.suptitle(suptitle, fontsize=14, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.savefig(save_plot, dpi=200, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print(f"\nPlot saved -> {save_plot}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -299,6 +438,8 @@ def compute_bleu(
                 pixel_values=enc["pixel_values"],
                 max_new_tokens=MAX_NEW_TOKENS,
                 num_beams=NUM_BEAMS,
+                no_repeat_ngram_size=2,
+                length_penalty=0.8,
                 early_stopping=True,
             )
 
@@ -408,6 +549,8 @@ def build_optimizer(model, opt_name: str):
             warmup_steps=SABER_WARMUP_STEPS,
             enable_bose=SABER_ENABLE_BOSE,
             max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
+            enable_diagnostics=True,
+            diagnostics_interval=SABER_UPDATE_FREQ,
         )
         return opt, {
             "lr": SABER_LR,
@@ -416,6 +559,33 @@ def build_optimizer(model, opt_name: str):
             "momentum": SABER_MOMENTUM,
             "weight_decay": SABER_WEIGHT_DECAY,
             "warmup_steps": SABER_WARMUP_STEPS,
+            "enable_bose": SABER_ENABLE_BOSE,
+            "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
+        }
+
+    if opt_name == "kfac":
+        opt = SaberKFAC(
+            model,
+            lr=KFAC_LR,
+            damping=KFAC_DAMPING,
+            update_freq=KFAC_UPDATE_FREQ,
+            momentum=KFAC_MOMENTUM,
+            weight_decay=KFAC_WEIGHT_DECAY,
+            warmup_steps=KFAC_WARMUP_STEPS,
+            enable_bose=False,
+            max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
+            enable_diagnostics=True,
+            diagnostics_interval=KFAC_UPDATE_FREQ,
+        )
+        return opt, {
+            "lr": KFAC_LR,
+            "damping": KFAC_DAMPING,
+            "update_freq": KFAC_UPDATE_FREQ,
+            "momentum": KFAC_MOMENTUM,
+            "weight_decay": KFAC_WEIGHT_DECAY,
+            "warmup_steps": KFAC_WARMUP_STEPS,
+            "enable_bose": False,
+            "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
         }
 
     raise ValueError(f"Unknown optimizer: {opt_name}")
@@ -455,11 +625,11 @@ def run_training(
     bf16 = MIXED_PRECISION == "bf16" and device.type == "cuda"
     fp16 = MIXED_PRECISION == "fp16" and device.type == "cuda"
 
-    is_saber = opt_name != "adamw"
-    scheduler_type = "constant" if is_saber else "cosine"
+    is_second_order = opt_name in {"saber", "kfac"}
+    scheduler_type = "constant" if is_second_order else "cosine"
     warmup_steps_count = (
         0
-        if is_saber
+        if is_second_order
         else int(0.06 * (len(train_dataset) // (BATCH_SIZE * GRAD_ACCUM)) * EPOCHS)
     )
 
@@ -472,8 +642,12 @@ def run_training(
         per_device_train_batch_size=BATCH_SIZE,
         per_device_eval_batch_size=EVAL_BATCH_SIZE,
         gradient_accumulation_steps=GRAD_ACCUM,
-        learning_rate=ADAMW_LR if not is_saber else SABER_LR,
-        weight_decay=ADAMW_WEIGHT_DECAY if not is_saber else SABER_WEIGHT_DECAY,
+        learning_rate=(
+            ADAMW_LR if opt_name == "adamw" else SABER_LR if opt_name == "saber" else KFAC_LR
+        ),
+        weight_decay=(
+            ADAMW_WEIGHT_DECAY if opt_name == "adamw" else SABER_WEIGHT_DECAY if opt_name == "saber" else KFAC_WEIGHT_DECAY
+        ),
         lr_scheduler_type=scheduler_type,
         warmup_steps=warmup_steps_count,
         logging_steps=LOG_INTERVAL,
@@ -495,8 +669,8 @@ def run_training(
         model, processor, eval_data, device, use_amp, amp_dtype, profiler
     )
 
-    optimizers = (optimizer, None) if is_saber else (None, None)
-    if not is_saber:
+    optimizers = (optimizer, None) if is_second_order else (None, None)
+    if not is_second_order:
         training_args.optim = "adamw_torch"
 
     trainer = Trainer(
@@ -510,10 +684,10 @@ def run_training(
 
     # Attach profiler to whichever optimizer Trainer ends up using.
     # For AdamW, Trainer creates the optimizer lazily, so create it now before attaching.
-    if not is_saber and trainer.optimizer is None:
+    if not is_second_order and trainer.optimizer is None:
         trainer.create_optimizer()
 
-    active_opt = optimizer if is_saber else trainer.optimizer
+    active_opt = optimizer if is_second_order else trainer.optimizer
     if active_opt is not None:
         profiler.attach_optimizer(active_opt)
 
@@ -640,6 +814,7 @@ def main():
             f"BLEU-1={metrics['final_bleu1']:.1f}  "
             f"Time={metrics['total_time']:.1f}s"
         )
+        print(f"    {format_optimizer_diagnostics(metrics)}")
 
         del model, optimizer
         if torch.cuda.is_available():
@@ -653,6 +828,7 @@ def main():
         print(
             f"  {name:<10} {m['final_bleu4']:>7.1f}% {m['final_bleu1']:>7.1f}% {m['total_time']:>9.1f}s"
         )
+        print(f"    {format_optimizer_diagnostics(m)}")
     print(f"{'=' * 60}")
 
     # Plot: training loss (left) + BLEU-4 per epoch (right)

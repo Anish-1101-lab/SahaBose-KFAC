@@ -365,23 +365,20 @@ class SaberKFAC(optim.Optimizer):
     def _invert_diagonal_factor(self, factor, group):
         evals = factor.float().clamp(min=1e-8)
 
-
-        alpha_t = self.scheduler.get_alpha(self.steps)
-        evals_annealed = saha_operator(evals, alpha_t)
-        k_star = self._compute_k_star(evals_annealed, group["mass_target"])
-        self._compute_diagnostics(evals, group["damping"], assume_sorted=False, k_star=k_star)
-
         if self.enable_bose:
             weights_sorted, indices = bose_operator(
-                evals_annealed,
+                evals,
                 group["lp_tail"],
                 group["mass_target"],
                 group["damping"],
             )
+            k_star = self._compute_k_star(evals, group["mass_target"])
+            self._compute_diagnostics(evals, group["damping"], assume_sorted=False, k_star=k_star)
             inv_diag = torch.zeros_like(weights_sorted)
             inv_diag[indices] = weights_sorted
         else:
-            inv_diag = 1.0 / (evals_annealed + group["damping"])
+            self._compute_diagnostics(evals, group["damping"], assume_sorted=False)
+            inv_diag = 1.0 / (evals + group["damping"])
 
         return inv_diag
 
@@ -428,22 +425,20 @@ class SaberKFAC(optim.Optimizer):
         except torch.linalg.LinAlgError:
             return torch.eye(factor.shape[0], device=factor.device)
 
-        alpha_t = self.scheduler.get_alpha(self.steps)
-        evals_annealed = saha_operator(evals, alpha_t)
-        k_star = self._compute_k_star(evals_annealed, group["mass_target"])
-        self._compute_diagnostics(evals, group["damping"], assume_sorted=True, k_star=k_star)
-
         if self.enable_bose:
             weights_sorted, indices = bose_operator(
-                evals_annealed,
+                evals,
                 group["lp_tail"],
                 group["mass_target"],
                 group["damping"],
             )
+            k_star = self._compute_k_star(evals, group["mass_target"])
+            self._compute_diagnostics(evals, group["damping"], assume_sorted=True, k_star=k_star)
             reconstructed_weights = torch.zeros_like(weights_sorted)
             reconstructed_weights[indices] = weights_sorted
         else:
-            reconstructed_weights = 1.0 / (evals_annealed + group["damping"])
+            self._compute_diagnostics(evals, group["damping"], assume_sorted=True)
+            reconstructed_weights = 1.0 / (evals + group["damping"])
 
         return (evecs * reconstructed_weights.unsqueeze(0)) @ evecs.t()
 

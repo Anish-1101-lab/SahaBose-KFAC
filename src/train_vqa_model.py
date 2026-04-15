@@ -40,8 +40,8 @@ from train_text_retrieval import format_optimizer_diagnostics, summarize_optimiz
 MODEL_CHECKPOINT = "dandelin/vilt-b32-mlm"  # MLM-pretrained ViLT (no VQA head yet)
 
 # Data
-MAX_TRAIN_SAMPLES = 10000       # None = use full dataset (~443k)
-MAX_VAL_SAMPLES = 2000          # None = use full validation
+MAX_TRAIN_SAMPLES = 2000        # Load only a small slice from train by default
+MAX_VAL_SAMPLES = 500           # Keep validation small for quick experiments
 DATASET_NUM_PROC = 4
 
 # Training
@@ -65,6 +65,12 @@ SEED = 1
 DEVICE = "auto"
 SAVE_PLOT = "vqa_adamw_baseline.png"
 SAVE_METRICS = "vqa_adamw_metrics.json"
+
+
+def resolve_subset_split(split_name, max_samples):
+    if max_samples is None:
+        return split_name
+    return f"{split_name}[:{int(max_samples)}]"
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -346,14 +352,14 @@ def main():
     print(f"Device: {device}")
 
     # â”€â”€ Load dataset â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    print("Loading VQAv2 dataset (this downloads COCO images on first run)...")
-    raw_train = load_dataset("Graphcore/vqa", split="train")
-    raw_val = load_dataset("Graphcore/vqa", split="validation")
-
-    if MAX_TRAIN_SAMPLES is not None:
-        raw_train = raw_train.select(range(min(MAX_TRAIN_SAMPLES, len(raw_train))))
-    if MAX_VAL_SAMPLES is not None:
-        raw_val = raw_val.select(range(min(MAX_VAL_SAMPLES, len(raw_val))))
+    train_split = resolve_subset_split("train", MAX_TRAIN_SAMPLES)
+    val_split = resolve_subset_split("validation", MAX_VAL_SAMPLES)
+    print(
+        f"Loading VQAv2 dataset slices: train={train_split}, validation={val_split} "
+        "(COCO images still download on first run as needed)..."
+    )
+    raw_train = load_dataset("Graphcore/vqa", split=train_split)
+    raw_val = load_dataset("Graphcore/vqa", split=val_split)
 
     print(f"Train samples: {len(raw_train)}, Val samples: {len(raw_val)}")
 
