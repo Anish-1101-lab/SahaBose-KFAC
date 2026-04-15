@@ -37,7 +37,7 @@ from run_utils import prepare_run_dir
 SIGLIP_CHECKPOINT = "google/siglip-base-patch16-224"
 
 DATASET_NAME = "AnyModal/flickr30k"
-MAX_TRAIN_SAMPLES = 1000
+MAX_TRAIN_SAMPLES = 10000
 MAX_VAL_SAMPLES = 200
 CAPTIONS_PER_IMAGE = 5
 CAPTION_FIELD = "original_alt_text"
@@ -57,22 +57,35 @@ ADAMW_WEIGHT_DECAY = 0.01
 # SigLIP-specific second-order defaults.
 # These stay conservative because SigLIP is much larger than CLIP ViT-B/32
 # and its native sigmoid objective tends to produce sharper logits.
-SABER_LR = 2e-6
-SABER_DAMPING = 0.3
+SABER_LR = 3e-6
+SABER_DAMPING = 2.3
 SABER_UPDATE_FREQ = 50
 SABER_MOMENTUM = 0.9
 SABER_WEIGHT_DECAY = 0.01
-SABER_WARMUP_STEPS = 100
-SABER_MAX_FULL_FACTOR_DIM = 512
+# Full K-FAC (max_full_factor_dim=1024) is a much stronger preconditioner than diagonal.
+# LR dropped from 1e-5 to 3e-6 to compensate; 1e-5 caused a 1pp regression vs diagonal mode.
+SABER_WARMUP_STEPS = 500
+# SigLIP hidden_size=768, so A-factors have dim 769 (with bias) and G-factors 768.
+# max_full_factor_dim=512 fell below both, forcing ALL linear layers to diagonal K-FAC.
+# Diagonal K-FAC ≈ per-element scaling (RMSProp), not true Kronecker curvature.
+# Raise to 1024 to enable full K-FAC for all 768-dim attention and embedding layers.
+# (3072-dim MLP G-factors and 3073-dim A-factors remain diagonal — good trade-off.)
+SABER_MAX_FULL_FACTOR_DIM = 1024
 SABER_ENABLE_BOSE = True
+# lp_tail must be > damping so BOSE assigns tail components SMALLER weights than head.
+# With damping=2.3, max head weight ≈ 1/2.3≈0.43; lp_tail=10.0 gives tail weight=0.10.
+SABER_LP_TAIL = 10.0
+# mass_target controls the head/tail split.  0.9 leaves ~10% as tail (k*≈N*0.9),
+# making BOSE nearly equivalent to plain KFAC.  0.7 gives a more meaningful split.
+SABER_MASS_TARGET = 0.7
 
-KFAC_LR = 2e-6
-KFAC_DAMPING = 0.3
+KFAC_LR = 3e-6
+KFAC_DAMPING = 2.3
 KFAC_UPDATE_FREQ = 50
 KFAC_MOMENTUM = 0.9
 KFAC_WEIGHT_DECAY = 0.01
-KFAC_WARMUP_STEPS = 100
-KFAC_MAX_FULL_FACTOR_DIM = 512
+KFAC_WARMUP_STEPS = 500
+KFAC_MAX_FULL_FACTOR_DIM = 1024
 
 NUM_WORKERS = min(4, os.cpu_count() or 1)
 PREFETCH_FACTOR = 2
@@ -563,6 +576,8 @@ class SiglipTrainer(Trainer):
                 self.model,
                 lr=SABER_LR,
                 damping=SABER_DAMPING,
+                lp_tail=SABER_LP_TAIL,
+                mass_target=SABER_MASS_TARGET,
                 update_freq=SABER_UPDATE_FREQ,
                 momentum=SABER_MOMENTUM,
                 weight_decay=SABER_WEIGHT_DECAY,
@@ -674,6 +689,8 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
         hp = {
             "lr": SABER_LR,
             "damping": SABER_DAMPING,
+            "lp_tail": SABER_LP_TAIL,
+            "mass_target": SABER_MASS_TARGET,
             "update_freq": SABER_UPDATE_FREQ,
             "momentum": SABER_MOMENTUM,
             "weight_decay": SABER_WEIGHT_DECAY,

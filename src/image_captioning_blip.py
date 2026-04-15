@@ -90,23 +90,33 @@ ADAMW_LR = 2e-5
 ADAMW_WEIGHT_DECAY = 0.01
 
 # SABER
-SABER_LR = 5e-5
+# BLIP-base has hidden_size=768 (ViT-B encoder + BERT decoder).
+# max_full_factor_dim=512 forced all 768-dim layers to diagonal K-FAC (per-element scaling).
+# Raised to 1024 so all attention/embedding layers use full Kronecker factors.
+# LR lowered to 1e-5: damping=0.1 means the preconditioner amplifies gradients ~10x in
+# low-curvature directions; 5e-5 * 10 = 5e-4 effective step is too aggressive.
+SABER_LR = 1e-5
 SABER_DAMPING = 0.1
 SABER_UPDATE_FREQ = 50
 SABER_MOMENTUM = 0.9
 SABER_WEIGHT_DECAY = 0.01
-SABER_WARMUP_STEPS = 100
-SABER_MAX_FULL_FACTOR_DIM = 512
+SABER_WARMUP_STEPS = 500
+SABER_MAX_FULL_FACTOR_DIM = 1024
 SABER_ENABLE_BOSE = True
+# lp_tail > damping ensures tail directions get SMALLER weights than head.
+# damping=0.1: max head weight = 1/0.1 = 10; lp_tail=1.0 gives tail weight = 1.0 (fine).
+# Use 2.0 for a clear 5x suppression of tail vs damping floor.
+SABER_LP_TAIL = 2.0
+SABER_MASS_TARGET = 0.7
 
 # KFAC
-KFAC_LR = 5e-5
+KFAC_LR = 1e-5
 KFAC_DAMPING = 0.1
 KFAC_UPDATE_FREQ = 50
 KFAC_MOMENTUM = 0.9
 KFAC_WEIGHT_DECAY = 0.01
-KFAC_WARMUP_STEPS = 100
-KFAC_MAX_FULL_FACTOR_DIM = 512
+KFAC_WARMUP_STEPS = 500
+KFAC_MAX_FULL_FACTOR_DIM = 1024
 
 # General
 SEED = 1
@@ -422,6 +432,8 @@ def build_optimizer(model, opt_name: str):
             model,
             lr=SABER_LR,
             damping=SABER_DAMPING,
+            lp_tail=SABER_LP_TAIL,
+            mass_target=SABER_MASS_TARGET,
             update_freq=SABER_UPDATE_FREQ,
             momentum=SABER_MOMENTUM,
             weight_decay=SABER_WEIGHT_DECAY,
@@ -434,6 +446,8 @@ def build_optimizer(model, opt_name: str):
         return opt, {
             "lr": SABER_LR,
             "damping": SABER_DAMPING,
+            "lp_tail": SABER_LP_TAIL,
+            "mass_target": SABER_MASS_TARGET,
             "update_freq": SABER_UPDATE_FREQ,
             "momentum": SABER_MOMENTUM,
             "weight_decay": SABER_WEIGHT_DECAY,

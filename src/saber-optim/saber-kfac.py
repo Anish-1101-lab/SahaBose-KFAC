@@ -366,13 +366,19 @@ class SaberKFAC(optim.Optimizer):
         evals = factor.float().clamp(min=1e-8)
 
         if self.enable_bose:
+            # SABER path: apply SAHA spectral shaping before BOSE head/tail split.
+            # alpha warms from alpha_min (compressed spectrum, conservative early steps)
+            # to alpha_max (full spectrum, aggressive later).  Diagnostics are reported
+            # on the original unshifted eigenvalues so kappa/log_det stay interpretable.
+            alpha = getattr(self, "_current_alpha", 1.0)
+            shaped_evals = saha_operator(evals, alpha)
             weights_sorted, indices = bose_operator(
-                evals,
+                shaped_evals,
                 group["lp_tail"],
                 group["mass_target"],
                 group["damping"],
             )
-            k_star = self._compute_k_star(evals, group["mass_target"])
+            k_star = self._compute_k_star(shaped_evals, group["mass_target"])
             self._compute_diagnostics(evals, group["damping"], assume_sorted=False, k_star=k_star)
             inv_diag = torch.zeros_like(weights_sorted)
             inv_diag[indices] = weights_sorted
@@ -426,13 +432,20 @@ class SaberKFAC(optim.Optimizer):
             return torch.eye(factor.shape[0], device=factor.device)
 
         if self.enable_bose:
+            # SABER path: SAHA spectral shaping + BOSE head/tail split.
+            # eigh returns evals in ascending order; saha_operator applies (evals+eps)^alpha
+            # to compress the spectrum during warmup, then BOSE splits the shaped spectrum
+            # into signal (head) and noise (tail) components.  lp_tail >> damping ensures
+            # the tail is properly suppressed rather than amplified.
+            alpha = getattr(self, "_current_alpha", 1.0)
+            shaped_evals = saha_operator(evals, alpha)
             weights_sorted, indices = bose_operator(
-                evals,
+                shaped_evals,
                 group["lp_tail"],
                 group["mass_target"],
                 group["damping"],
             )
-            k_star = self._compute_k_star(evals, group["mass_target"])
+            k_star = self._compute_k_star(shaped_evals, group["mass_target"])
             self._compute_diagnostics(evals, group["damping"], assume_sorted=True, k_star=k_star)
             reconstructed_weights = torch.zeros_like(weights_sorted)
             reconstructed_weights[indices] = weights_sorted
@@ -527,6 +540,11 @@ class SaberKFAC(optim.Optimizer):
             loss = closure()
 
         group = self.param_groups[0]
+
+        # Compute current SAHA alpha once per step so _invert_factor can use it.
+        # The scheduler warms alpha from alpha_min to alpha_max over warmup_steps,
+        # which controls the spectral compression applied before BOSE splitting.
+        self._current_alpha = self.scheduler.get_alpha(self.steps)
 
         if self.steps % self.update_freq == 0:
             for module in self.modules:
