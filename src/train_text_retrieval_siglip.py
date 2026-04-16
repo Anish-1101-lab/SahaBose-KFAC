@@ -42,7 +42,7 @@ MAX_VAL_SAMPLES = 200
 CAPTIONS_PER_IMAGE = 5
 CAPTION_FIELD = "original_alt_text"
 
-EPOCHS = 1
+EPOCHS = 3
 BATCH_SIZE = 32
 EVAL_BATCH_SIZE = 64
 MIXED_PRECISION = "bf16"
@@ -683,7 +683,7 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
     elif opt_name == "saber":
         args = TrainingArguments(
             learning_rate=SABER_LR,
-            lr_scheduler_type="constant",
+            lr_scheduler_type="cosine",
             **common,
         )
         hp = {
@@ -701,7 +701,7 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
     elif opt_name == "kfac":
         args = TrainingArguments(
             learning_rate=KFAC_LR,
-            lr_scheduler_type="constant",
+            lr_scheduler_type="cosine",
             **common,
         )
         hp = {

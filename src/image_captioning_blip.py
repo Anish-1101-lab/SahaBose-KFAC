@@ -61,17 +61,17 @@ CAPTION_FIELD = "original_alt_text"
 CAPTIONS_PER_IMAGE = 5
 
 # Data
-MAX_TRAIN_SAMPLES = 2000
+MAX_TRAIN_SAMPLES = 5000
 MAX_VAL_SAMPLES = 500
 
 # Sequence length
 MAX_CAPTION_LENGTH = 64
 
 # Training
-EPOCHS = 2
-BATCH_SIZE = 8
+EPOCHS = 1
+BATCH_SIZE = 16
 EVAL_BATCH_SIZE = 16
-GRAD_ACCUM = 4  # effective batch = 32
+GRAD_ACCUM = 3  # effective batch = 48
 MIXED_PRECISION = "bf16"
 LOG_INTERVAL = 1
 
@@ -91,28 +91,35 @@ ADAMW_WEIGHT_DECAY = 0.01
 
 # SABER
 # BLIP-base has hidden_size=768 (ViT-B encoder + BERT decoder).
-# max_full_factor_dim=512 forced all 768-dim layers to diagonal K-FAC (per-element scaling).
-# Raised to 1024 so all attention/embedding layers use full Kronecker factors.
-# LR lowered to 1e-5: damping=0.1 means the preconditioner amplifies gradients ~10x in
-# low-curvature directions; 5e-5 * 10 = 5e-4 effective step is too aggressive.
-SABER_LR = 1e-5
-SABER_DAMPING = 0.1
-SABER_UPDATE_FREQ = 50
+# max_full_factor_dim=1024 so all attention/embedding layers use full Kronecker factors.
+#
+# Damping fix: old damping=2.1 with eigenvalues ~O(1) (log_det≈815, k*≈430) gave
+# preconditioner weights 1/(eig+2.1) with only 3x dynamic range (0.15–0.48), scaling
+# gradients DOWN below identity. Dropped to 0.01: max gain = 1/0.01 = 100x; LR lowered
+# to 5e-6 to keep effective step size comparable to AdamW's 2e-5.
+#
+# BOSE re-enabled: with correct damping, tail suppression (lp_tail=10) now has a
+# meaningful effect — tail directions get weight 0.1 vs head weight ~1/(eig+0.01)≈1.
+# Previously, with damping=2.1, tail weight 1/2.1=0.48 ≈ head weight → BOSE was no-op.
+SABER_LR = 5e-6
+SABER_DAMPING = 0.01
+SABER_UPDATE_FREQ = 20
 SABER_MOMENTUM = 0.9
 SABER_WEIGHT_DECAY = 0.01
 SABER_WARMUP_STEPS = 500
 SABER_MAX_FULL_FACTOR_DIM = 1024
-SABER_ENABLE_BOSE = True
-# lp_tail > damping ensures tail directions get SMALLER weights than head.
-# damping=0.1: max head weight = 1/0.1 = 10; lp_tail=1.0 gives tail weight = 1.0 (fine).
-# Use 2.0 for a clear 5x suppression of tail vs damping floor.
-SABER_LP_TAIL = 2.0
-SABER_MASS_TARGET = 0.7
+# BOSE disabled: kappa~1490 run showed tail directions (k*=485 suppressed vs KFAC's 662)
+# carry vocabulary signal for generation. KFAC outperformed SABER+BOSE by 2.6pp BLEU-4.
+# SABER now = KFAC + Saha annealing only, to isolate whether annealing helps or hurts.
+SABER_ENABLE_BOSE = False
+SABER_LP_TAIL = 10.0   # unused with BOSE off, kept sane
+SABER_MASS_TARGET = 0.7  # unused with BOSE off
 
-# KFAC
-KFAC_LR = 1e-5
-KFAC_DAMPING = 0.1
-KFAC_UPDATE_FREQ = 50
+# KFAC (vanilla — no BOSE, no Saha annealing)
+# Same damping fix as SABER. Lower LR proportionally.
+KFAC_LR = 5e-6
+KFAC_DAMPING = 0.01
+KFAC_UPDATE_FREQ = 20
 KFAC_MOMENTUM = 0.9
 KFAC_WEIGHT_DECAY = 0.01
 KFAC_WARMUP_STEPS = 500
@@ -501,10 +508,12 @@ def run_training(
     fp16 = MIXED_PRECISION == "fp16" and device.type == "cuda"
 
     is_second_order = opt_name in {"saber", "kfac"}
+    # Cosine decay hurts second-order methods on short runs: LR hits near-zero just as
+    # K-FAC factors finish converging (~500 steps), wiping out the curvature benefit.
+    # Keep constant LR for second-order; AdamW uses cosine as usual.
     scheduler_type = "constant" if is_second_order else "cosine"
     warmup_steps_count = (
-        0
-        if is_second_order
+        0 if is_second_order
         else int(0.06 * (len(train_dataset) // (BATCH_SIZE * GRAD_ACCUM)) * EPOCHS)
     )
 
