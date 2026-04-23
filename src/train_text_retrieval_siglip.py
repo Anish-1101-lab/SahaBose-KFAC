@@ -28,7 +28,11 @@ from transformers import SiglipModel, SiglipProcessor, Trainer, TrainingArgument
 
 from profiler_toolbox import add_profiler_cli_args
 from run_utils import prepare_run_dir
-
+from saber_coverage import (
+    audit_saber_coverage,
+    format_saber_coverage,
+    validate_saber_coverage,
+)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -67,15 +71,15 @@ SABER_WEIGHT_DECAY = 0.01
 SABER_WARMUP_STEPS = 500
 # SigLIP hidden_size=768, so A-factors have dim 769 (with bias) and G-factors 768.
 # max_full_factor_dim=512 fell below both, forcing ALL linear layers to diagonal K-FAC.
-# Diagonal K-FAC ≈ per-element scaling (RMSProp), not true Kronecker curvature.
+# Diagonal K-FAC ~= per-element scaling (RMSProp), not true Kronecker curvature.
 # Raise to 1024 to enable full K-FAC for all 768-dim attention and embedding layers.
-# (3072-dim MLP G-factors and 3073-dim A-factors remain diagonal — good trade-off.)
+# (3072-dim MLP G-factors and 3073-dim A-factors remain diagonal - good trade-off.)
 SABER_MAX_FULL_FACTOR_DIM = 1024
 SABER_ENABLE_BOSE = True
 # lp_tail must be > damping so BOSE assigns tail components SMALLER weights than head.
-# With damping=2.3, max head weight ≈ 1/2.3≈0.43; lp_tail=10.0 gives tail weight=0.10.
+# With damping=2.3, max head weight ~= 1/2.3~=0.43; lp_tail=10.0 gives tail weight=0.10.
 SABER_LP_TAIL = 10.0
-# mass_target controls the head/tail split.  0.9 leaves ~10% as tail (k*≈N*0.9),
+# mass_target controls the head/tail split.  0.9 leaves ~10% as tail (k*~=N*0.9),
 # making BOSE nearly equivalent to plain KFAC.  0.7 gives a more meaningful split.
 SABER_MASS_TARGET = 0.7
 
@@ -102,11 +106,17 @@ OPTIMIZER_COLORS = {
     "saber": "#2ECC71",
 }
 
+SIGLIP_FALLBACK_NAME_TOKENS = (
+    "logit_scale",
+    "logit_bias",
+    "class_embedding",
+    "position_embedding",
+    "probe",
+)
 
 # ---------------------------------------------------------------------------
 # Grad norm + diagnostics helpers
 # ---------------------------------------------------------------------------
-
 
 def compute_grad_norm(model: nn.Module) -> float:
     total_sq = 0.0
@@ -470,43 +480,26 @@ def run_recall_eval(
 # ---------------------------------------------------------------------------
 
 
-def validate_saber_coverage_siglip(model: SiglipModel):
-    supported = set()
-    for module in model.modules():
-        if isinstance(
-            module,
-            (nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding, nn.MultiheadAttention),
-        ):
-            for name in ("weight", "bias", "in_proj_weight", "in_proj_bias"):
-                param = getattr(module, name, None)
-                if param is not None and getattr(param, "requires_grad", False):
-                    supported.add(id(param))
+def audit_saber_coverage_siglip(model: SiglipModel) -> dict:
+    return audit_saber_coverage(
+        model,
+        fallback_name_tokens=SIGLIP_FALLBACK_NAME_TOKENS,
+        include_mha=True,
+    )
 
-    fallback = {
-        "logit_scale",
-        "logit_bias",
-        "class_embedding",
-        "position_embedding",
-        "probe",
-    }
-    uncovered = [
-        n
-        for n, p in model.named_parameters()
-        if p.requires_grad
-        and id(p) not in supported
-        and not any(tok in n for tok in fallback)
-    ]
-    if uncovered:
-        preview = ", ".join(uncovered[:8])
-        if len(uncovered) > 8:
-            preview += f", ... (+{len(uncovered) - 8} more)"
-        raise ValueError(f"Unsupported trainable params ({len(uncovered)}): {preview}")
+
+def validate_saber_coverage_siglip(model: SiglipModel) -> dict:
+    return validate_saber_coverage(
+        model,
+        fallback_name_tokens=SIGLIP_FALLBACK_NAME_TOKENS,
+        include_mha=True,
+        label="SigLIP SABER-KFAC/KFAC comparison",
+    )
 
 
 # ---------------------------------------------------------------------------
 # Trainer
 # ---------------------------------------------------------------------------
-
 
 class SiglipTrainer(Trainer):
     def __init__(
@@ -853,11 +846,13 @@ def main():
 
         model = copy.deepcopy(base_model)
         wrapper = SiglipRetrievalWrapper(model, processor, device)
+        coverage_summary = audit_saber_coverage_siglip(model)
 
         training_args, hp = build_training_args(opt_name, run_dir / run_key)
         print("  Hyperparams:")
         for k, v in sorted(hp.items()):
             print(f"    {k}: {v}")
+        print(f"    {format_saber_coverage(coverage_summary)}")
 
         grad_norms: list[float] = []
 
@@ -900,6 +895,7 @@ def main():
             f"Time {total_time:.1f}s{vram_suffix}"
         )
         print(f"    {format_optimizer_diagnostics(diag_summary)}")
+        print(f"    {format_saber_coverage(coverage_summary)}")
 
         train_losses = [
             entry["loss"] for entry in trainer.state.log_history if "loss" in entry
@@ -918,6 +914,7 @@ def main():
             "mean_kappa": diag_summary["mean_kappa"],
             "mean_k_star": diag_summary["mean_k_star"],
             "mean_log_det": diag_summary["mean_log_det"],
+            "coverage": coverage_summary,
             **{f"final_{k[len('eval_'): ]}": v for k, v in final_metrics.items()},
         }
 
@@ -943,6 +940,7 @@ def main():
                 f"    Peak VRAM: {m['peak_vram_mb']:.1f} MB ({m.get('vram_backend', 'gpu')})"
             )
         print(f"    {format_optimizer_diagnostics(m)}")
+        print(f"    {format_saber_coverage(m['coverage'])}")
     print(f"{'=' * 70}")
 
     plot_results(all_results, save_plot)

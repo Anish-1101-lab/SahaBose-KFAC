@@ -26,6 +26,8 @@ from transformers import (
     TrainerCallback,
 )
 
+from plot_utils import extract_loss_history, plot_loss_histories
+
 # ==============================================================================
 # SABER-KFAC EMBEDDED IMPLEMENTATION
 # ==============================================================================
@@ -1093,6 +1095,7 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
 
     # Eval loss via Trainer
     eval_res = trainer.evaluate()
+    history = extract_loss_history(trainer.state.log_history)
 
     # Diagnostics (KFAC/Saber only)
     diagnostics = aggregate_diagnostics(opt)
@@ -1104,11 +1107,13 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
         "eval_loss": eval_res["eval_loss"],
         "accuracy": accuracy,
         "diagnostics": diagnostics,
+        "history": history,
     }
 
 
 def main():
     args = Args()
+    os.makedirs(args.output_dir, exist_ok=True)
     torch.manual_seed(args.seed)
 
     if getattr(args, "use_wandb", False):
@@ -1195,6 +1200,13 @@ def main():
             f"{r['time']:<10.1f}"
         )
     print("=" * 110)
+
+    plot_path = plot_loss_histories(
+        {opt: results[opt]["history"] for opt in args.optimizers},
+        os.path.join(args.output_dir, "ag_news_loss_curves.png"),
+        "AG News Training Dynamics",
+    )
+    print(f"Loss plot saved to: {plot_path}")
 
 
 if __name__ == "__main__":

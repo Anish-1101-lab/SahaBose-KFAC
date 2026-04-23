@@ -48,6 +48,11 @@ from profiler_toolbox import (
     should_profile_optimizer,
 )
 from run_utils import prepare_run_dir
+from saber_coverage import (
+    audit_saber_coverage,
+    format_saber_coverage,
+    validate_saber_coverage,
+)
 
 # ============================================================================
 # CONFIG
@@ -93,14 +98,14 @@ ADAMW_WEIGHT_DECAY = 0.01
 # BLIP-base has hidden_size=768 (ViT-B encoder + BERT decoder).
 # max_full_factor_dim=1024 so all attention/embedding layers use full Kronecker factors.
 #
-# Damping fix: old damping=2.1 with eigenvalues ~O(1) (log_det≈815, k*≈430) gave
-# preconditioner weights 1/(eig+2.1) with only 3x dynamic range (0.15–0.48), scaling
+# Damping fix: old damping=2.1 with eigenvalues ~O(1) (log_det~=815, k*~=430) gave
+# preconditioner weights 1/(eig+2.1) with only 3x dynamic range (0.15-0.48), scaling
 # gradients DOWN below identity. Dropped to 0.01: max gain = 1/0.01 = 100x; LR lowered
 # to 5e-6 to keep effective step size comparable to AdamW's 2e-5.
 #
 # BOSE re-enabled: with correct damping, tail suppression (lp_tail=10) now has a
-# meaningful effect — tail directions get weight 0.1 vs head weight ~1/(eig+0.01)≈1.
-# Previously, with damping=2.1, tail weight 1/2.1=0.48 ≈ head weight → BOSE was no-op.
+# meaningful effect - tail directions get weight 0.1 vs head weight ~1/(eig+0.01)~=1.
+# Previously, with damping=2.1, tail weight 1/2.1=0.48 ~= head weight -> BOSE was no-op.
 SABER_LR = 5e-6
 SABER_DAMPING = 0.01
 SABER_UPDATE_FREQ = 20
@@ -115,7 +120,7 @@ SABER_ENABLE_BOSE = False
 SABER_LP_TAIL = 10.0   # unused with BOSE off, kept sane
 SABER_MASS_TARGET = 0.7  # unused with BOSE off
 
-# KFAC (vanilla — no BOSE, no Saha annealing)
+# KFAC (vanilla - no BOSE, no Saha annealing)
 # Same damping fix as SABER. Lower LR proportionally.
 KFAC_LR = 5e-6
 KFAC_DAMPING = 0.01
@@ -136,6 +141,27 @@ OPTIMIZER_COLORS = {
     "kfac": "#F39C12",
     "saber": "#2ECC71",
 }
+
+BLIP_FALLBACK_NAME_TOKENS = (
+    "class_embedding",
+    "position_embedding",
+    "logit_scale",
+)
+
+
+def audit_saber_coverage_blip(model) -> dict:
+    return audit_saber_coverage(
+        model,
+        fallback_name_tokens=BLIP_FALLBACK_NAME_TOKENS,
+    )
+
+
+def validate_saber_coverage_blip(model) -> dict:
+    return validate_saber_coverage(
+        model,
+        fallback_name_tokens=BLIP_FALLBACK_NAME_TOKENS,
+        label="BLIP SABER-KFAC/KFAC comparison",
+    )
 
 
 def parse_runtime_args_with_profiler(description: str) -> argparse.Namespace:
@@ -422,19 +448,22 @@ class CaptionMetricsCallback(TrainerCallback):
 
 
 def build_optimizer(model, opt_name: str):
+    coverage_summary = audit_saber_coverage_blip(model)
+
     if opt_name == "adamw":
         opt = torch.optim.AdamW(
             [p for p in model.parameters() if p.requires_grad],
             lr=ADAMW_LR,
             weight_decay=ADAMW_WEIGHT_DECAY,
         )
-        return opt, {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY}
+        return opt, {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY}, coverage_summary
 
     from saber_optim_loader import load_saber_kfac
 
     SaberKFAC = load_saber_kfac()
 
     if opt_name == "saber":
+        coverage_summary = validate_saber_coverage_blip(model)
         opt = SaberKFAC(
             model,
             lr=SABER_LR,
@@ -461,9 +490,10 @@ def build_optimizer(model, opt_name: str):
             "warmup_steps": SABER_WARMUP_STEPS,
             "enable_bose": SABER_ENABLE_BOSE,
             "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
-        }
+        }, coverage_summary
 
     if opt_name == "kfac":
+        coverage_summary = validate_saber_coverage_blip(model)
         opt = SaberKFAC(
             model,
             lr=KFAC_LR,
@@ -486,10 +516,9 @@ def build_optimizer(model, opt_name: str):
             "warmup_steps": KFAC_WARMUP_STEPS,
             "enable_bose": False,
             "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
-        }
+        }, coverage_summary
 
     raise ValueError(f"Unknown optimizer: {opt_name}")
-
 
 def run_training(
     model,
@@ -501,6 +530,7 @@ def run_training(
     profiler,
     run_dir,
     opt_name,
+    coverage_summary,
 ) -> dict:
     amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(MIXED_PRECISION)
     use_amp = amp_dtype is not None and device.type == "cuda"
@@ -602,6 +632,7 @@ def run_training(
         "mean_kappa": diag_summary["mean_kappa"],
         "mean_k_star": diag_summary["mean_k_star"],
         "mean_log_det": diag_summary["mean_log_det"],
+        "coverage": coverage_summary,
     }
 
 
@@ -662,10 +693,11 @@ def main():
         total = sum(p.numel() for p in model.parameters())
         print(f"Parameters: {total:,}")
 
-        optimizer, hp = build_optimizer(model, opt_name)
+        optimizer, hp, coverage_summary = build_optimizer(model, opt_name)
         print("  Hyperparams:")
         for key, value in sorted(hp.items()):
             print(f"    {key}: {value}")
+        print(f"    {format_saber_coverage(coverage_summary)}")
 
         profile_this = args.enable_profiler and should_profile_optimizer(
             opt_name, args.profile_optimizer_names
@@ -688,6 +720,7 @@ def main():
             profiler,
             run_dir,
             opt_name,
+            coverage_summary,
         )
         profiler.finalize()
         results[opt_name] = metrics
@@ -698,6 +731,7 @@ def main():
             f"Time={metrics['total_time']:.1f}s"
         )
         print(f"    {format_optimizer_diagnostics(metrics)}")
+        print(f"    {format_saber_coverage(metrics['coverage'])}")
 
         del model, optimizer
         if torch.cuda.is_available():
@@ -712,6 +746,7 @@ def main():
             f"{metrics['total_time']:>9.1f}s"
         )
         print(f"    {format_optimizer_diagnostics(metrics)}")
+        print(f"    {format_saber_coverage(metrics['coverage'])}")
     print(f"{'=' * 60}")
 
     for name in results:

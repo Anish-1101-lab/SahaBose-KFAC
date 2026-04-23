@@ -37,6 +37,8 @@ from transformers import (
     TrainerCallback,
 )
 
+from plot_utils import extract_loss_history, plot_loss_histories
+
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 # ==============================================================================
@@ -988,6 +990,7 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
     res = trainer.train()
     train_time = time.time() - start_time
     eval_res = trainer.evaluate()
+    history = extract_loss_history(trainer.state.log_history)
     
     if args.use_wandb:
         import wandb
@@ -1000,11 +1003,13 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
         "time": train_time,
         "peak_mem": peak_mem,
         "train_loss": res.training_loss,
-        "eval_loss": eval_res['eval_loss']
+        "eval_loss": eval_res['eval_loss'],
+        "history": history
     }
 
 def main():
     args = parse_args()
+    os.makedirs(args.output_dir, exist_ok=True)
     torch.manual_seed(args.seed)
 
     if torch.cuda.is_available():
@@ -1109,6 +1114,13 @@ def main():
     row_eval = f"{'Eval Loss':<20}" + "".join([f" | {results[opt]['eval_loss']:<13.4f}" for opt in optimizers_to_run])
     print(row_eval)
     print("="*80)
+
+    plot_path = plot_loss_histories(
+        {opt: results[opt]["history"] for opt in optimizers_to_run},
+        os.path.join(args.output_dir, "snli_loss_curves.png"),
+        "SNLI Training Dynamics",
+    )
+    print(f"Loss plot saved to: {plot_path}")
 
 if __name__ == "__main__":
     main()

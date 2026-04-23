@@ -31,6 +31,8 @@ from transformers import (
     TrainerCallback,
 )
 
+from plot_utils import extract_loss_history, plot_loss_histories
+
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 # ==============================================================================
@@ -172,11 +174,8 @@ class KFACUtils:
         return (data * data).mean(dim=0)
 
 
-def saha_operator(eigenvalues: torch.Tensor, alpha_t: float, epsilon: float = 1e-8) -> torch.Tensor:
-    annealed = (eigenvalues + epsilon).pow(alpha_t)
-    # Trace normalization (spec Step 3): preserve the total spectral mass
-    gamma = eigenvalues.sum() / (annealed.sum() + 1e-10)
-    return gamma * annealed
+def saha_operator(eigenvalues: torch.Tensor, alpha_t: float, epsilon: float = 1e-6) -> torch.Tensor:
+    return (eigenvalues + epsilon).pow(alpha_t)
 
 
 def bose_operator(
@@ -228,10 +227,11 @@ class SaberKFAC(optim.Optimizer):
         self,
         model,
         lr=0.001,
-        damping=1e-4,
-        # lp_tail=0.01 gave tail_weight=100 >> head_weight≈1/(1+1e-4)≈1 for typical
-        # LLM post-LN eigenvalues ~O(1). Inverted BOSE: tail was being amplified.
-        # lp_tail=10.0 → tail_weight=0.1 < head_weight~1 ✓
+        damping=0.001,
+        # lp_tail > damping ensures 1/lp_tail (tail_weight) < 1/(eig+damping) (head_weight)
+        # for typical head eigenvalues. With LLM activations ~O(1) and damping=0.001,
+        # head_weight≈1/(1+0.001)≈1. lp_tail=10 → tail_weight=0.1 < 1 ✓
+        # Old default lp_tail=1.0 → tail_weight=1 ≈ head_weight for eig~1 (no suppression).
         lp_tail=10.0,
         # 0.9 leaves ~10% as tail — nearly a no-op. 0.7 gives 30% meaningful tail.
         mass_target=0.7,
@@ -275,6 +275,7 @@ class SaberKFAC(optim.Optimizer):
         self.diagnostics_print = diagnostics_print
         self.max_diagnostics_history = max_diagnostics_history
         self.diagnostics_history = []
+        self._prev_logdet = {}  # tracks previous logdet per (layer_idx, factor_type) for delta computation
 
         self.capture_spectral_gains = capture_spectral_gains
         self.max_captured_spectral_gains = max_captured_spectral_gains
@@ -428,84 +429,107 @@ class SaberKFAC(optim.Optimizer):
             and self.steps % self.diagnostics_interval == 0
         )
 
-    def _compute_diagnostics(self, evals, lambda_t, assume_sorted=False):
-        # We always compute basic metrics now for the final report
+    def _compute_diagnostics(self, evals, lambda_t, assume_sorted=False, layer_idx=None, factor_type=None):
+        if not self._should_collect_diagnostics():
+            return None
+
         trace_t = evals.sum()
         shifted = evals + lambda_t
         log_det_t = torch.log(shifted).sum()
 
         if assume_sorted:
+            # eigh returns ascending, so evals[0] is smallest
             kappa_t = shifted[-1] / shifted[0]
         else:
             kappa_t = shifted.max() / shifted.min()
 
         p = evals / (trace_t + 1e-10)
-        
-        # Calculate k_star (Condensation Rank)
+        entropy_t = -torch.sum(p * torch.log(p + 1e-10))
+        reff_t = torch.exp(entropy_t)
+
+        # k_star: smallest k capturing mass_target fraction of spectral mass
         if assume_sorted:
+            # ascending order from eigh, reverse for descending
             p_desc = p.flip(0)
         else:
             p_desc, _ = torch.sort(p, descending=True)
         cumulative = torch.cumsum(p_desc, dim=0)
         k_star = int((cumulative < 0.90).sum().item()) + 1
 
-        entropy_t = -torch.sum(p * torch.log(p + 1e-10))
-        reff_t = torch.exp(entropy_t)
+        # step-to-step logdet difference (spike detection)
+        prev_logdet = self._prev_logdet.get((layer_idx, factor_type), None)
+        logdet_delta = float(log_det_t.item()) - prev_logdet if prev_logdet is not None else 0.0
+        self._prev_logdet[(layer_idx, factor_type)] = float(log_det_t.item())
 
         diagnostics = {
             "step": int(self.steps),
+            "layer_idx": layer_idx,
+            "factor_type": factor_type,
             "trace": float(trace_t.item()),
             "log_det": float(log_det_t.item()),
+            "log_det_delta": logdet_delta,
             "kappa": float(kappa_t.item()),
             "reff": float(reff_t.item()),
             "k_star": k_star,
+            "dim": int(evals.shape[0]),
         }
+
         self.diagnostics_history.append(diagnostics)
         if len(self.diagnostics_history) > self.max_diagnostics_history:
             self.diagnostics_history.pop(0)
-
-        if self.enable_diagnostics and self.diagnostics_print and (self.steps % self.diagnostics_interval == 0):
-            print(
-                f"[SABER Diag Step {self.steps}] "
-                f"Trace: {diagnostics['trace']:.2e}, LogDet: {diagnostics['log_det']:.2f}, "
-                f"Kappa: {diagnostics['kappa']:.2f}, k*: {k_star}"
-            )
 
         # Log to wandb if available
         try:
             import wandb
             if wandb.run is not None:
+                prefix = f"saber_v3"
+                if layer_idx is not None:
+                    prefix += f"/layer_{layer_idx}"
+                if factor_type is not None:
+                    prefix += f"/{factor_type}"
                 wandb.log({
-                    "saber/kappa": diagnostics["kappa"],
-                    "saber/log_det": diagnostics["log_det"],
-                    "saber/k_star": diagnostics["k_star"],
-                    "saber/reff": diagnostics["reff"],
-                    "saber/step": self.steps
-                }, commit=False)
+                    f"{prefix}/kappa": diagnostics["kappa"],
+                    f"{prefix}/log_det": diagnostics["log_det"],
+                    f"{prefix}/log_det_delta": diagnostics["log_det_delta"],
+                    f"{prefix}/reff": diagnostics["reff"],
+                    f"{prefix}/k_star": diagnostics["k_star"],
+                    f"{prefix}/trace": diagnostics["trace"],
+                    "step": self.steps,
+                })
         except ImportError:
             pass
 
+        if self.diagnostics_print:
+            print(
+                f"[SABER Diag Step {self.steps} L{layer_idx} {factor_type}] "
+                f"κ: {diagnostics['kappa']:.2f}, logdet: {diagnostics['log_det']:.2f}, "
+                f"Δlogdet: {logdet_delta:.2f}, reff: {diagnostics['reff']:.2f}, "
+                f"k*: {k_star}/{int(evals.shape[0])}"
+            )
+
         return diagnostics
 
-    def get_final_metrics(self):
-        if not self.diagnostics_history:
-            return {"max_logdet": 0.0, "mean_kappa": 0.0, "mean_kstar": 0.0, "mean_reff": 0.0}
-        
-        h = self.diagnostics_history
-        return {
-            "max_logdet": max(d['log_det'] for d in h),
-            "mean_kappa": sum(d['kappa'] for d in h) / len(h),
-            "mean_kstar": sum(d['k_star'] for d in h) / len(h),
-            "mean_reff": sum(d['reff'] for d in h) / len(h),
-        }
+    def _invert_diagonal_factor(self, factor, group, layer_idx=None, factor_type=None):
+        evals = factor.float().clamp(min=1e-8)
 
-    def _invert_diagonal_factor(self, factor, group):
-        evals = factor.float().clamp(min=0)
-
-        self._compute_diagnostics(evals, group["damping"], assume_sorted=False)
+        # Diagnostics BEFORE Saha (raw curvature)
+        self._compute_diagnostics(
+            evals, group["damping"], 
+            assume_sorted=False,
+            layer_idx=layer_idx,
+            factor_type=f"{factor_type}_raw"
+        )
 
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
+
+        # Diagnostics AFTER Saha (annealed curvature)
+        self._compute_diagnostics(
+            evals_annealed, group["damping"],
+            assume_sorted=False,
+            layer_idx=layer_idx,
+            factor_type=f"{factor_type}_annealed"
+        )
 
         if self.enable_bose:
             weights_sorted, indices = bose_operator(
@@ -521,29 +545,33 @@ class SaberKFAC(optim.Optimizer):
 
         return inv_diag
 
-    def _invert_factor(self, factor, group):
+    def _invert_factor(self, factor, group, layer_idx=None, factor_type=None):
         if factor is None:
             return None
 
         if factor.dim() == 1:
-            return self._invert_diagonal_factor(factor, group)
+            return self._invert_diagonal_factor(factor, group, layer_idx, factor_type)
 
         try:
             factor_fp32 = factor.float() if factor.is_floating_point() else factor
-            # Symmetrize for numerical safety (spec requirement)
-            factor_sym = 0.5 * (factor_fp32 + factor_fp32.t())
             try:
-                evals, evecs = torch.linalg.eigh(factor_sym)
+                evals, evecs = torch.linalg.eigh(factor_fp32)
             except Exception as err:
                 msg = str(err).lower()
                 if ("not implemented" not in msg) and ("linalg_eigh" not in msg) and ("out of memory" not in msg):
                     raise
-                evals_cpu, evecs_cpu = torch.linalg.eigh(factor_sym.detach().cpu())
+                evals_cpu, evecs_cpu = torch.linalg.eigh(factor_fp32.detach().cpu())
                 evals = evals_cpu.to(factor_fp32.device)
                 evecs = evecs_cpu.to(factor_fp32.device)
 
-            evals = evals.clamp(min=1e-8)  # avoid exact zeros before saha_operator pow
-            self._compute_diagnostics(evals, group["damping"], assume_sorted=True)
+            evals = evals.clamp(min=1e-8)
+            # Diagnostics BEFORE Saha (raw curvature)
+            self._compute_diagnostics(
+                evals, group["damping"], 
+                assume_sorted=True, 
+                layer_idx=layer_idx, 
+                factor_type=f"{factor_type}_raw"
+            )
 
             if (
                 self.capture_spectral_gains
@@ -561,6 +589,14 @@ class SaberKFAC(optim.Optimizer):
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
 
+        # Diagnostics AFTER Saha (annealed curvature)
+        self._compute_diagnostics(
+            evals_annealed, group["damping"],
+            assume_sorted=True,
+            layer_idx=layer_idx,
+            factor_type=f"{factor_type}_annealed"
+        )
+
         if self.enable_bose:
             weights_sorted, indices = bose_operator(
                 evals_annealed,
@@ -570,9 +606,6 @@ class SaberKFAC(optim.Optimizer):
             )
             reconstructed_weights = torch.zeros_like(weights_sorted)
             reconstructed_weights[indices] = weights_sorted
-            # Weight capping guarantee: no weight exceeds 1/lambda_tail
-            max_weight = 1.0 / group["lp_tail"]
-            reconstructed_weights = reconstructed_weights.clamp(max=max_weight)
         else:
             reconstructed_weights = 1.0 / (evals_annealed + group["damping"])
 
@@ -625,8 +658,14 @@ class SaberKFAC(optim.Optimizer):
                     print(f"  - Progress: {i}/{len(self.modules)}...")
                 self._update_factors(module)
                 state = self.module_states[module]
-                state["inv_a"] = self._invert_factor(state["a_factor"], group)
-                state["inv_g"] = self._invert_factor(state["g_factor"], group)
+                state["inv_a"] = self._invert_factor(
+                    state["a_factor"], group, 
+                    layer_idx=i, factor_type="A"
+                )
+                state["inv_g"] = self._invert_factor(
+                    state["g_factor"], group, 
+                    layer_idx=i, factor_type="G"
+                )
             print("  - KFAC Update Complete.")
 
         self.steps += 1
@@ -893,6 +932,34 @@ def get_optimizer(opt_name, model, args):
         )
     return None
 
+
+def aggregate_diagnostics(opt):
+    diagnostics = {
+        "max_logdet": 0.0,
+        "mean_kappa": 0.0,
+        "mean_kstar": 0.0,
+        "mean_reff": 0.0,
+    }
+
+    if opt is None or not hasattr(opt, "diagnostics_history"):
+        return diagnostics
+
+    history = opt.diagnostics_history
+    if not history:
+        return diagnostics
+
+    annealed = [d for d in history if "_annealed" in (d.get("factor_type") or "")]
+    factors = annealed if annealed else [d for d in history if "_raw" in (d.get("factor_type") or "")]
+    if not factors:
+        return diagnostics
+
+    diagnostics["max_logdet"] = max(d["log_det"] for d in factors)
+    diagnostics["mean_kappa"] = sum(d["kappa"] for d in factors) / len(factors)
+    diagnostics["mean_kstar"] = sum(d["k_star"] for d in factors) / len(factors)
+    diagnostics["mean_reff"] = sum(d["reff"] for d in factors) / len(factors)
+    return diagnostics
+
+
 def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized_eval, data_collator, use_cpu, bf16):
     print("\n" + "="*50)
     print(f"RUNNING OPTIMIZER: {opt_name}")
@@ -945,14 +1012,13 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
     res = trainer.train()
     train_time = time.time() - start_time
     eval_res = trainer.evaluate()
+    history = extract_loss_history(trainer.state.log_history)
     
+    kfac_metrics = aggregate_diagnostics(opt)
+
     if args.use_wandb:
         import wandb
         if wandb.run is not None:
-            kfac_metrics = {"max_logdet": 0.0, "mean_kappa": 0.0, "mean_kstar": 0.0, "mean_reff": 0.0}
-            if opt is not None and hasattr(opt, "get_final_metrics"):
-                kfac_metrics = opt.get_final_metrics()
-            
             wandb.log({
                 "final_max_logdet": kfac_metrics["max_logdet"],
                 "final_mean_kappa": kfac_metrics["mean_kappa"],
@@ -962,21 +1028,19 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
             wandb.finish()
             
     peak_mem = mem_cb.peak_memory
-    
-    kfac_metrics = {"max_logdet": 0.0, "mean_kappa": 0.0, "mean_kstar": 0.0, "mean_reff": 0.0}
-    if opt is not None and hasattr(opt, "get_final_metrics"):
-        kfac_metrics = opt.get_final_metrics()
 
     return {
         "time": train_time,
         "peak_mem": peak_mem,
         "train_loss": res.training_loss,
         "eval_loss": eval_res['eval_loss'],
+        "history": history,
         **kfac_metrics
     }
 
 def main():
     args = parse_args()
+    os.makedirs(args.output_dir, exist_ok=True)
     torch.manual_seed(args.seed)
 
     if torch.cuda.is_available():
@@ -1090,6 +1154,13 @@ def main():
     row_reff = f"{'Mean r_eff':<20}" + "".join([f" | {results[opt].get('mean_reff', 0):<13.2f}" for opt in optimizers_to_run])
     print(row_reff)
     print("="*80)
+
+    plot_path = plot_loss_histories(
+        {opt: results[opt]["history"] for opt in optimizers_to_run},
+        os.path.join(args.output_dir, "squad_loss_curves.png"),
+        "SQuAD Training Dynamics",
+    )
+    print(f"Loss plot saved to: {plot_path}")
 
 if __name__ == "__main__":
     main()
