@@ -36,8 +36,8 @@ os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate LoRA on SQuAD (SABER-KFAC vs AdamW)")
     parser.add_argument("--model-name", type=str, default="meta-llama/Llama-3.2-1B")
-    parser.add_argument("--dataset-size", type=int, default=500, help="Train size")
-    parser.add_argument("--eval-size", type=int, default=100, help="Eval size")
+    parser.add_argument("--dataset-size", type=int, default=20000, help="Train size")
+    parser.add_argument("--eval-size", type=int, default=3000, help="Eval size")
     parser.add_argument("--max-length", type=int, default=128)
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--batch-size", type=int, default=4)
@@ -50,6 +50,8 @@ def parse_args():
 
     parser.add_argument("--output-dir", type=str, default="./squad_lora_eval")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--use-wandb", action="store_true", help="Enable W&B logging")
+    parser.add_argument("--wandb-project", type=str, default="saber-kfac-squad")
     return parser.parse_args()
 
 
@@ -159,6 +161,9 @@ def main():
     if torch.cuda.is_available(): torch.cuda.reset_peak_memory_stats()
     
     model_adamw = get_lora_model()
+    if args.use_wandb:
+        os.environ["WANDB_PROJECT"] = args.wandb_project
+
     training_args_adamw = TrainingArguments(
         output_dir=os.path.join(args.output_dir, "adamw"),
         num_train_epochs=args.epochs,
@@ -167,7 +172,8 @@ def main():
         logging_steps=10,
         eval_strategy="epoch",
         save_strategy="no",
-        report_to="none",
+        report_to="wandb" if args.use_wandb else "none",
+        run_name=f"{args.wandb_project}-adamw" if args.use_wandb else None,
         learning_rate=args.learning_rate,
         use_cpu=use_cpu,
         bf16=bf16,
@@ -189,6 +195,11 @@ def main():
     time_adamw = time.time() - start_time_adamw
     eval_res_adamw = trainer_adamw.evaluate()
     
+    if args.use_wandb:
+        import wandb
+        if wandb.run is not None:
+            wandb.finish()
+    
     del model_adamw, trainer_adamw
     gc.collect()
     if torch.cuda.is_available(): torch.cuda.empty_cache()
@@ -209,7 +220,8 @@ def main():
         logging_steps=10,
         eval_strategy="epoch",
         save_strategy="no",
-        report_to="none",
+        report_to="wandb" if args.use_wandb else "none",
+        run_name=f"{args.wandb_project}-saber" if args.use_wandb else None,
         learning_rate=args.learning_rate,
         use_cpu=use_cpu,
         bf16=bf16,
@@ -230,6 +242,23 @@ def main():
     time_saber = time.time() - start_time_saber
     eval_res_saber = trainer_saber.evaluate()
 
+    if args.use_wandb:
+        import wandb
+        if wandb.run is not None:
+             kfac_metrics = {"logdet_kstar": 0.0, "k_condensation": 0.0}
+             if hasattr(trainer_saber.optimizer, "get_final_metrics"):
+                 kfac_metrics = trainer_saber.optimizer.get_final_metrics()
+             
+             wandb.log({
+                 "final_logdet_kstar": kfac_metrics["logdet_kstar"],
+                 "final_k_condensation": kfac_metrics["k_condensation"]
+             })
+             wandb.finish()
+
+    saber_metrics = {"logdet_kstar": 0.0, "k_condensation": 0.0}
+    if hasattr(trainer_saber.optimizer, "get_final_metrics"):
+        saber_metrics = trainer_saber.optimizer.get_final_metrics()
+
 
     print("\n\n" + "="*50)
     print("COMPARISON RESULTS:")
@@ -241,6 +270,8 @@ def main():
         print(f"{'Peak Memory (MB)':<20} | {mem_cb_adamw.peak_memory:<15.2f} | {mem_cb_saber.peak_memory:<15.2f}")
     print(f"{'Train Loss':<20} | {res_adamw.training_loss:<15.4f} | {res_saber.training_loss:<15.4f}")
     print(f"{'Eval Loss':<20} | {eval_res_adamw['eval_loss']:<15.4f} | {eval_res_saber['eval_loss']:<15.4f}")
+    print(f"{'logdet/k*':<20} | {'0.00':<15} | {saber_metrics['logdet_kstar']:<15.2f}")
+    print(f"{'k condensation':<20} | {'0.00':<15} | {saber_metrics['k_condensation']:<15.2f}")
     print("=" * 55)
 
 

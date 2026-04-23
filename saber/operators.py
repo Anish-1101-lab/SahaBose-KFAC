@@ -3,7 +3,7 @@ import torch
 def saha_operator(
     eigenvalues: torch.Tensor, 
     alpha_t: float, 
-    epsilon: float = 1e-6
+    epsilon: float = 1e-8
 ) -> torch.Tensor:
     """
     Applies the Saha operator (Spectral Annealing) to eigenvalues.
@@ -16,7 +16,11 @@ def saha_operator(
     Returns:
         Annealed eigenvalues: (sigma + epsilon)^alpha_t
     """
-    return (eigenvalues + epsilon).pow(alpha_t)
+    annealed = (eigenvalues + epsilon).pow(alpha_t)
+    # Trace normalization (spec Step 3): preserve the total spectral mass
+    # so preconditioned gradient magnitude stays consistent across alpha_t values.
+    gamma = eigenvalues.sum() / (annealed.sum() + 1e-10)
+    return gamma * annealed
 
 def bose_operator(eigenvalues: torch.Tensor, 
                  lambda_tail: float, 

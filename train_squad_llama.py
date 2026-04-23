@@ -172,8 +172,11 @@ class KFACUtils:
         return (data * data).mean(dim=0)
 
 
-def saha_operator(eigenvalues: torch.Tensor, alpha_t: float, epsilon: float = 1e-6) -> torch.Tensor:
-    return (eigenvalues + epsilon).pow(alpha_t)
+def saha_operator(eigenvalues: torch.Tensor, alpha_t: float, epsilon: float = 1e-8) -> torch.Tensor:
+    annealed = (eigenvalues + epsilon).pow(alpha_t)
+    # Trace normalization (spec Step 3): preserve the total spectral mass
+    gamma = eigenvalues.sum() / (annealed.sum() + 1e-10)
+    return gamma * annealed
 
 
 def bose_operator(
@@ -225,8 +228,8 @@ class SaberKFAC(optim.Optimizer):
         self,
         model,
         lr=0.001,
-        damping=0.001,
-        lp_tail=1.0,
+        damping=1e-4,
+        lp_tail=0.01,
         mass_target=0.9,
         alpha_min=0.3,
         alpha_max=1.0,
@@ -422,9 +425,7 @@ class SaberKFAC(optim.Optimizer):
         )
 
     def _compute_diagnostics(self, evals, lambda_t, assume_sorted=False):
-        if not self._should_collect_diagnostics():
-            return None
-
+        # We always compute basic metrics now for the final report
         trace_t = evals.sum()
         shifted = evals + lambda_t
         log_det_t = torch.log(shifted).sum()
@@ -435,6 +436,15 @@ class SaberKFAC(optim.Optimizer):
             kappa_t = shifted.max() / shifted.min()
 
         p = evals / (trace_t + 1e-10)
+        
+        # Calculate k_star (Condensation Rank)
+        if assume_sorted:
+            p_desc = p.flip(0)
+        else:
+            p_desc, _ = torch.sort(p, descending=True)
+        cumulative = torch.cumsum(p_desc, dim=0)
+        k_star = int((cumulative < 0.90).sum().item()) + 1
+
         entropy_t = -torch.sum(p * torch.log(p + 1e-10))
         reff_t = torch.exp(entropy_t)
 
@@ -444,22 +454,49 @@ class SaberKFAC(optim.Optimizer):
             "log_det": float(log_det_t.item()),
             "kappa": float(kappa_t.item()),
             "reff": float(reff_t.item()),
+            "k_star": k_star,
         }
         self.diagnostics_history.append(diagnostics)
         if len(self.diagnostics_history) > self.max_diagnostics_history:
             self.diagnostics_history.pop(0)
 
-        if self.diagnostics_print:
+        if self.enable_diagnostics and self.diagnostics_print and (self.steps % self.diagnostics_interval == 0):
             print(
                 f"[SABER Diag Step {self.steps}] "
                 f"Trace: {diagnostics['trace']:.2e}, LogDet: {diagnostics['log_det']:.2f}, "
-                f"Kappa: {diagnostics['kappa']:.2f}, Reff: {diagnostics['reff']:.2f}"
+                f"Kappa: {diagnostics['kappa']:.2f}, k*: {k_star}"
             )
+
+        # Log to wandb if available
+        try:
+            import wandb
+            if wandb.run is not None:
+                wandb.log({
+                    "saber/kappa": diagnostics["kappa"],
+                    "saber/log_det": diagnostics["log_det"],
+                    "saber/k_star": diagnostics["k_star"],
+                    "saber/reff": diagnostics["reff"],
+                    "saber/step": self.steps
+                }, commit=False)
+        except ImportError:
+            pass
 
         return diagnostics
 
+    def get_final_metrics(self):
+        if not self.diagnostics_history:
+            return {"max_logdet": 0.0, "mean_kappa": 0.0, "mean_kstar": 0.0, "mean_reff": 0.0}
+        
+        h = self.diagnostics_history
+        return {
+            "max_logdet": max(d['log_det'] for d in h),
+            "mean_kappa": sum(d['kappa'] for d in h) / len(h),
+            "mean_kstar": sum(d['k_star'] for d in h) / len(h),
+            "mean_reff": sum(d['reff'] for d in h) / len(h),
+        }
+
     def _invert_diagonal_factor(self, factor, group):
-        evals = factor.float().clamp(min=1e-8)
+        evals = factor.float().clamp(min=0)
 
         self._compute_diagnostics(evals, group["damping"], assume_sorted=False)
 
@@ -489,17 +526,19 @@ class SaberKFAC(optim.Optimizer):
 
         try:
             factor_fp32 = factor.float() if factor.is_floating_point() else factor
+            # Symmetrize for numerical safety (spec requirement)
+            factor_sym = 0.5 * (factor_fp32 + factor_fp32.t())
             try:
-                evals, evecs = torch.linalg.eigh(factor_fp32)
+                evals, evecs = torch.linalg.eigh(factor_sym)
             except Exception as err:
                 msg = str(err).lower()
                 if ("not implemented" not in msg) and ("linalg_eigh" not in msg) and ("out of memory" not in msg):
                     raise
-                evals_cpu, evecs_cpu = torch.linalg.eigh(factor_fp32.detach().cpu())
+                evals_cpu, evecs_cpu = torch.linalg.eigh(factor_sym.detach().cpu())
                 evals = evals_cpu.to(factor_fp32.device)
                 evecs = evecs_cpu.to(factor_fp32.device)
 
-            evals = evals.clamp(min=1e-8)
+            evals = evals.clamp(min=0)
             self._compute_diagnostics(evals, group["damping"], assume_sorted=True)
 
             if (
@@ -527,6 +566,9 @@ class SaberKFAC(optim.Optimizer):
             )
             reconstructed_weights = torch.zeros_like(weights_sorted)
             reconstructed_weights[indices] = weights_sorted
+            # Weight capping guarantee: no weight exceeds 1/lambda_tail
+            max_weight = 1.0 / group["lp_tail"]
+            reconstructed_weights = reconstructed_weights.clamp(max=max_weight)
         else:
             reconstructed_weights = 1.0 / (evals_annealed + group["damping"])
 
@@ -749,12 +791,14 @@ class SaberKFAC(optim.Optimizer):
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate LoRA on SQuAD (Optimizers Comparison)")
     parser.add_argument("--model-name", type=str, default="google/gemma-2-9b")
-    parser.add_argument("--dataset-size", type=int, default=500, help="Train size")
-    parser.add_argument("--eval-size", type=int, default=100, help="Eval size")
+    parser.add_argument("--dataset-size", type=int, default=20000, help="Train size")
+    parser.add_argument("--eval-size", type=int, default=3000, help="Eval size")
     parser.add_argument("--max-length", type=int, default=128)
     parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--batch-size", type=int, default=1)
-    parser.add_argument("--learning-rate", type=float, default=2e-4)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--learning-rate", type=float, default=5e-6) # Safer LR for 9B
+    parser.add_argument("--warmup-ratio", type=float, default=0.1)
+    parser.add_argument("--max-grad-norm", type=float, default=0.5)
 
     # LoRA config
     parser.add_argument("--lora-r", type=int, default=8)
@@ -808,25 +852,35 @@ def get_optimizer(opt_name, model, args):
             max_full_factor_dim=1024
         )
     elif opt_name == "Vanilla KFAC":
+        # Vanilla KFAC: standard inversion, no Saha annealing, no Bose
         return SaberKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=50,
-            damping=0.01,
+            update_freq=10,          # spec: 10
+            damping=1e-4,            # spec: 1e-4
+            lp_tail=0.01,            # spec: 1e-2
             momentum=0.9,
             weight_decay=0.0,
             enable_bose=False,
+            alpha_min=1.0,           # No annealing for vanilla
+            alpha_max=1.0,
             warmup_steps=0,
             trainable_only=True,
         )
     elif opt_name == "SABER-KFAC":
+        # SABER-KFAC: full Saha annealing + Bose condensation
         return SaberKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=50,
-            damping=0.01,
+            update_freq=10,          # spec: 10
+            damping=1e-4,            # spec: 1e-4
+            lp_tail=0.01,            # spec: 1e-2 (was 1.0)
             momentum=0.9,
             weight_decay=0.0,
+            enable_bose=True,        # Enable Bose condensation
+            alpha_min=0.3,           # Saha: start at 0.3
+            alpha_max=1.0,           # Saha: ramp to 1.0
+            warmup_steps=1000,       # spec: 1000 (was 0)
             trainable_only=True,
         )
     return None
@@ -854,8 +908,14 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
         report_to="wandb" if args.use_wandb else "none",
         run_name=f"{args.wandb_project}-{opt_name.replace(' ', '_').lower()}" if args.use_wandb else None,
         learning_rate=args.learning_rate,
+        warmup_ratio=args.warmup_ratio,
+        max_grad_norm=args.max_grad_norm,
+        adam_beta1=0.9,
+        adam_beta2=0.95,
+        adam_epsilon=1e-8,
         use_cpu=use_cpu,
-        bf16=bf16,
+        bf16=False,
+        fp16=False,
     )
     if opt_name == "AdamW":
         training_args.optim = "adamw_torch"
@@ -881,15 +941,30 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
     if args.use_wandb:
         import wandb
         if wandb.run is not None:
+            kfac_metrics = {"max_logdet": 0.0, "mean_kappa": 0.0, "mean_kstar": 0.0, "mean_reff": 0.0}
+            if opt is not None and hasattr(opt, "get_final_metrics"):
+                kfac_metrics = opt.get_final_metrics()
+            
+            wandb.log({
+                "final_max_logdet": kfac_metrics["max_logdet"],
+                "final_mean_kappa": kfac_metrics["mean_kappa"],
+                "final_mean_kstar": kfac_metrics["mean_kstar"],
+                "final_mean_reff": kfac_metrics["mean_reff"],
+            })
             wandb.finish()
             
     peak_mem = mem_cb.peak_memory
     
+    kfac_metrics = {"max_logdet": 0.0, "mean_kappa": 0.0, "mean_kstar": 0.0, "mean_reff": 0.0}
+    if opt is not None and hasattr(opt, "get_final_metrics"):
+        kfac_metrics = opt.get_final_metrics()
+
     return {
         "time": train_time,
         "peak_mem": peak_mem,
         "train_loss": res.training_loss,
-        "eval_loss": eval_res['eval_loss']
+        "eval_loss": eval_res['eval_loss'],
+        **kfac_metrics
     }
 
 def main():
@@ -914,8 +989,15 @@ def main():
         tokenizer.pad_token = tokenizer.eos_token
 
     print("Loading & tokenizing SQuAD (Train + Eval)...")
-    dataset_train = load_dataset("squad", split="train").select(range(args.dataset_size))
-    dataset_eval = load_dataset("squad", split="validation").select(range(args.eval_size))
+    dataset_train = load_dataset("squad", split="train")
+    dataset_eval = load_dataset("squad", split="validation")
+    
+    if args.dataset_size > 0:
+        print(f"Selecting first {args.dataset_size} training samples...")
+        dataset_train = dataset_train.select(range(min(args.dataset_size, len(dataset_train))))
+    if args.eval_size > 0:
+        print(f"Selecting first {args.eval_size} evaluation samples...")
+        dataset_eval = dataset_eval.select(range(min(args.eval_size, len(dataset_eval))))
 
     map_kwargs = dict(batched=True, desc="Tokenizing")
     tokenized_train = dataset_train.map(
@@ -934,7 +1016,8 @@ def main():
     def get_lora_model():
         model = AutoModelForCausalLM.from_pretrained(
             args.model_name,
-            torch_dtype=torch.bfloat16 if bf16 else torch.float32
+            torch_dtype=torch.float32,
+            attn_implementation="sdpa"
         )
         if hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
@@ -986,6 +1069,18 @@ def main():
     
     row_eval = f"{'Eval Loss':<20}" + "".join([f" | {results[opt]['eval_loss']:<13.4f}" for opt in optimizers_to_run])
     print(row_eval)
+    
+    row_logdet = f"{'Max LogDet':<20}" + "".join([f" | {results[opt].get('max_logdet', 0):<13.2f}" for opt in optimizers_to_run])
+    print(row_logdet)
+    
+    row_kappa = f"{'Mean Kappa':<20}" + "".join([f" | {results[opt].get('mean_kappa', 0):<13.2f}" for opt in optimizers_to_run])
+    print(row_kappa)
+    
+    row_kstar = f"{'Mean k*':<20}" + "".join([f" | {results[opt].get('mean_kstar', 0):<13.2f}" for opt in optimizers_to_run])
+    print(row_kstar)
+    
+    row_reff = f"{'Mean r_eff':<20}" + "".join([f" | {results[opt].get('mean_reff', 0):<13.2f}" for opt in optimizers_to_run])
+    print(row_reff)
     print("="*80)
 
 if __name__ == "__main__":
