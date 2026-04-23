@@ -52,7 +52,7 @@ EVAL_BATCH_SIZE = 64
 MIXED_PRECISION = "bf16"
 LOG_INTERVAL = 2
 
-OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac"]
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "shampoo"]
 
 # AdamW baseline
 ADAMW_LR = 3e-5
@@ -91,6 +91,13 @@ KFAC_WEIGHT_DECAY = 0.01
 KFAC_WARMUP_STEPS = 500
 KFAC_MAX_FULL_FACTOR_DIM = 1024
 
+SHAMPOO_LR = 3e-6
+SHAMPOO_MOMENTUM = 0.9
+SHAMPOO_WEIGHT_DECAY = 0.01
+SHAMPOO_UPDATE_FREQ = 50
+SHAMPOO_EPSILON = 1e-4
+SHAMPOO_MAX_FULL_FACTOR_DIM = 1024
+
 NUM_WORKERS = min(4, os.cpu_count() or 1)
 PREFETCH_FACTOR = 2
 PIN_MEMORY = True
@@ -104,6 +111,7 @@ OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
     "kfac": "#F39C12",
     "saber": "#2ECC71",
+    "shampoo": "#8E44AD",
 }
 
 SIGLIP_FALLBACK_NAME_TOKENS = (
@@ -603,6 +611,20 @@ class SiglipTrainer(Trainer):
             )
             return self.optimizer
 
+        if self.opt_name == "shampoo":
+            from saber.shampoo import Shampoo
+
+            self.optimizer = Shampoo(
+                [p for p in self.model.parameters() if p.requires_grad],
+                lr=SHAMPOO_LR,
+                momentum=SHAMPOO_MOMENTUM,
+                weight_decay=SHAMPOO_WEIGHT_DECAY,
+                update_freq=SHAMPOO_UPDATE_FREQ,
+                epsilon=SHAMPOO_EPSILON,
+                max_full_factor_dim=SHAMPOO_MAX_FULL_FACTOR_DIM,
+            )
+            return self.optimizer
+
         raise ValueError(f"Unknown optimizer: {self.opt_name}")
 
     def evaluate(
@@ -706,6 +728,20 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
             "warmup_steps": KFAC_WARMUP_STEPS,
             "enable_bose": False,
             "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
+        }
+    elif opt_name == "shampoo":
+        args = TrainingArguments(
+            learning_rate=SHAMPOO_LR,
+            lr_scheduler_type="cosine",
+            **common,
+        )
+        hp = {
+            "lr": SHAMPOO_LR,
+            "momentum": SHAMPOO_MOMENTUM,
+            "weight_decay": SHAMPOO_WEIGHT_DECAY,
+            "update_freq": SHAMPOO_UPDATE_FREQ,
+            "epsilon": SHAMPOO_EPSILON,
+            "max_full_factor_dim": SHAMPOO_MAX_FULL_FACTOR_DIM,
         }
     else:
         raise ValueError(f"Unknown optimizer: {opt_name}")

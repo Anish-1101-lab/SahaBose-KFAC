@@ -58,7 +58,7 @@ from saber_coverage import (
 # CONFIG
 # ============================================================================
 
-OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac"]
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "shampoo"]
 
 MODEL_CHECKPOINT = "Salesforce/blip-image-captioning-base"
 DATASET_NAME = "AnyModal/flickr30k"
@@ -130,6 +130,14 @@ KFAC_WEIGHT_DECAY = 0.01
 KFAC_WARMUP_STEPS = 500
 KFAC_MAX_FULL_FACTOR_DIM = 1024
 
+# Shampoo
+SHAMPOO_LR = 5e-6
+SHAMPOO_MOMENTUM = 0.9
+SHAMPOO_WEIGHT_DECAY = 0.01
+SHAMPOO_UPDATE_FREQ = 20
+SHAMPOO_EPSILON = 1e-4
+SHAMPOO_MAX_FULL_FACTOR_DIM = 1024
+
 # General
 SEED = 1
 DEVICE = "auto"
@@ -140,6 +148,7 @@ OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
     "kfac": "#F39C12",
     "saber": "#2ECC71",
+    "shampoo": "#8E44AD",
 }
 
 BLIP_FALLBACK_NAME_TOKENS = (
@@ -518,6 +527,27 @@ def build_optimizer(model, opt_name: str):
             "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
         }, coverage_summary
 
+    if opt_name == "shampoo":
+        from saber.shampoo import Shampoo
+
+        opt = Shampoo(
+            [p for p in model.parameters() if p.requires_grad],
+            lr=SHAMPOO_LR,
+            momentum=SHAMPOO_MOMENTUM,
+            weight_decay=SHAMPOO_WEIGHT_DECAY,
+            update_freq=SHAMPOO_UPDATE_FREQ,
+            epsilon=SHAMPOO_EPSILON,
+            max_full_factor_dim=SHAMPOO_MAX_FULL_FACTOR_DIM,
+        )
+        return opt, {
+            "lr": SHAMPOO_LR,
+            "momentum": SHAMPOO_MOMENTUM,
+            "weight_decay": SHAMPOO_WEIGHT_DECAY,
+            "update_freq": SHAMPOO_UPDATE_FREQ,
+            "epsilon": SHAMPOO_EPSILON,
+            "max_full_factor_dim": SHAMPOO_MAX_FULL_FACTOR_DIM,
+        }, coverage_summary
+
     raise ValueError(f"Unknown optimizer: {opt_name}")
 
 def run_training(
@@ -537,7 +567,7 @@ def run_training(
     bf16 = MIXED_PRECISION == "bf16" and device.type == "cuda"
     fp16 = MIXED_PRECISION == "fp16" and device.type == "cuda"
 
-    is_second_order = opt_name in {"saber", "kfac"}
+    is_second_order = opt_name in {"saber", "kfac", "shampoo"}
     # Cosine decay hurts second-order methods on short runs: LR hits near-zero just as
     # K-FAC factors finish converging (~500 steps), wiping out the curvature benefit.
     # Keep constant LR for second-order; AdamW uses cosine as usual.
@@ -562,6 +592,8 @@ def run_training(
             else SABER_LR
             if opt_name == "saber"
             else KFAC_LR
+            if opt_name == "kfac"
+            else SHAMPOO_LR
         ),
         weight_decay=(
             ADAMW_WEIGHT_DECAY
@@ -569,6 +601,8 @@ def run_training(
             else SABER_WEIGHT_DECAY
             if opt_name == "saber"
             else KFAC_WEIGHT_DECAY
+            if opt_name == "kfac"
+            else SHAMPOO_WEIGHT_DECAY
         ),
         lr_scheduler_type=scheduler_type,
         warmup_steps=warmup_steps_count,
