@@ -141,7 +141,7 @@ def main():
         "--optimizer",
         type=str,
         default="SABER-Standard",
-        choices=["SGD", "Adam", "Shampoo", "SABER-Standard"],
+        choices=["SGD", "Adam", "Shampoo", "EKFAC", "SABER-Standard"],
         help="Optimizer to use (default: SABER-Standard)",
     )
     parser.add_argument("--epochs", type=int, default=2, help="Number of epochs (default: 2)")
@@ -185,6 +185,10 @@ def main():
         from saber.shampoo import Shampoo
 
         optimizer = Shampoo(model.parameters(), lr=0.01, momentum=0.9, update_freq=10)
+    elif opt_name == "EKFAC":
+        from saber.ekfac import EKFAC
+
+        optimizer = EKFAC(model, lr=0.01, momentum=0.9, update_freq=10)
     else:
         optimizer = SaberKFAC(model, lr=0.001, update_freq=10)
 

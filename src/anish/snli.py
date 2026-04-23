@@ -857,7 +857,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--use-wandb", action="store_true", help="Log to wandb")
     parser.add_argument("--wandb-project", type=str, default="saber-kfac-snli")
-    parser.add_argument("--optimizers", nargs="+", default=["adamw", "sgd", "vanilla", "saber", "shampoo"],
+    parser.add_argument("--optimizers", nargs="+", default=["adamw", "sgd", "vanilla", "saber", "ekfac", "shampoo"],
                         help="List of optimizers to run (e.g., 'vanilla' 'saber')")
     parser.add_argument("--save-model", action="store_true", help="Save the model after training")
     return parser.parse_args()
@@ -907,6 +907,17 @@ def get_optimizer(opt_name, model, args):
             momentum=0.9, 
             update_freq=50, 
             max_full_factor_dim=1024
+        )
+    elif opt_name.lower() == "ekfac":
+        from saber.ekfac import EKFAC
+        return EKFAC(
+            model,
+            lr=args.learning_rate,
+            momentum=0.9,
+            update_freq=50,
+            epsilon=1e-4,
+            max_full_factor_dim=1024,
+            trainable_only=True,
         )
     elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
         return SaberKFAC(

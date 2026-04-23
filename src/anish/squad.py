@@ -894,6 +894,17 @@ def get_optimizer(opt_name, model, args):
             update_freq=50, 
             max_full_factor_dim=1024
         )
+    elif opt_name == "EKFAC":
+        from saber.ekfac import EKFAC
+        return EKFAC(
+            model,
+            lr=args.learning_rate,
+            momentum=0.9,
+            update_freq=50,
+            epsilon=1e-4,
+            max_full_factor_dim=1024,
+            trainable_only=True,
+        )
     elif opt_name == "Vanilla KFAC":
         # Vanilla KFAC: standard inversion, no Saha annealing, no Bose
         return SaberKFAC(
@@ -1106,7 +1117,7 @@ def main():
         peft_model.print_trainable_parameters()
         return peft_model
 
-    optimizers_to_run = ["AdamW", "SGD", "Vanilla KFAC", "SABER-KFAC", "Shampoo"]
+    optimizers_to_run = ["AdamW", "SGD", "Vanilla KFAC", "SABER-KFAC", "EKFAC", "Shampoo"]
     results = {}
 
     for opt_name in optimizers_to_run:

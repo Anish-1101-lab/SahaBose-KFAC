@@ -25,7 +25,7 @@ If you are running the scripts in `src/`, use the instructions below as-is from 
 
 ```text
 SABER-KFAC/
-  saber/                                # Original SABER-KFAC + Shampoo implementation
+  saber/                                # Original SABER-KFAC family implementation
   src/
     train_*.py                          # Main experiment entrypoints
     profiler_toolbox.py                 # Shared profiling integration for src/train_*.py
@@ -177,7 +177,7 @@ Script: `src/train_cifar.py`
 
 CLI options:
 
-- `--optimizer {SGD,Adam,Shampoo,SABER-Standard}` (default `SABER-Standard`)
+- `--optimizer {SGD,Adam,Shampoo,EKFAC,SABER-Standard}` (default `SABER-Standard`)
 - `--epochs` (default `2`)
 - `--batch-size` (default `64`)
 

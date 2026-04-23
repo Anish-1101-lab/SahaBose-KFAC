@@ -52,7 +52,7 @@ EVAL_BATCH_SIZE = 64
 MIXED_PRECISION = "bf16"
 LOG_INTERVAL = 2
 
-OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "shampoo"]
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "ekfac", "shampoo"]
 
 # AdamW baseline
 ADAMW_LR = 3e-5
@@ -98,6 +98,13 @@ SHAMPOO_UPDATE_FREQ = 50
 SHAMPOO_EPSILON = 1e-4
 SHAMPOO_MAX_FULL_FACTOR_DIM = 1024
 
+EKFAC_LR = 3e-6
+EKFAC_MOMENTUM = 0.9
+EKFAC_WEIGHT_DECAY = 0.01
+EKFAC_UPDATE_FREQ = 50
+EKFAC_EPSILON = 1e-4
+EKFAC_MAX_FULL_FACTOR_DIM = 1024
+
 NUM_WORKERS = min(4, os.cpu_count() or 1)
 PREFETCH_FACTOR = 2
 PIN_MEMORY = True
@@ -111,6 +118,7 @@ OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
     "kfac": "#F39C12",
     "saber": "#2ECC71",
+    "ekfac": "#16A085",
     "shampoo": "#8E44AD",
 }
 
@@ -625,6 +633,21 @@ class SiglipTrainer(Trainer):
             )
             return self.optimizer
 
+        if self.opt_name == "ekfac":
+            from saber.ekfac import EKFAC
+
+            self.optimizer = EKFAC(
+                self.model,
+                lr=EKFAC_LR,
+                momentum=EKFAC_MOMENTUM,
+                weight_decay=EKFAC_WEIGHT_DECAY,
+                update_freq=EKFAC_UPDATE_FREQ,
+                epsilon=EKFAC_EPSILON,
+                max_full_factor_dim=EKFAC_MAX_FULL_FACTOR_DIM,
+                trainable_only=True,
+            )
+            return self.optimizer
+
         raise ValueError(f"Unknown optimizer: {self.opt_name}")
 
     def evaluate(
@@ -742,6 +765,20 @@ def build_training_args(opt_name: str, run_dir: str) -> tuple[TrainingArguments,
             "update_freq": SHAMPOO_UPDATE_FREQ,
             "epsilon": SHAMPOO_EPSILON,
             "max_full_factor_dim": SHAMPOO_MAX_FULL_FACTOR_DIM,
+        }
+    elif opt_name == "ekfac":
+        args = TrainingArguments(
+            learning_rate=EKFAC_LR,
+            lr_scheduler_type="cosine",
+            **common,
+        )
+        hp = {
+            "lr": EKFAC_LR,
+            "momentum": EKFAC_MOMENTUM,
+            "weight_decay": EKFAC_WEIGHT_DECAY,
+            "update_freq": EKFAC_UPDATE_FREQ,
+            "epsilon": EKFAC_EPSILON,
+            "max_full_factor_dim": EKFAC_MAX_FULL_FACTOR_DIM,
         }
     else:
         raise ValueError(f"Unknown optimizer: {opt_name}")
