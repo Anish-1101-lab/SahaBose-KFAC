@@ -122,6 +122,9 @@ QWEN2VL_FALLBACK_NAME_TOKENS = (
     "rotary_emb",
     "merger",
     "position_embedding",
+    "norm",        # input_layernorm / post_attention_layernorm (1-D, not K-FAC-able)
+    "patch_embed", # visual.patch_embed.proj.weight
+    "embed_tokens",# token embedding table
 )
 
 
@@ -321,8 +324,12 @@ class Flickr30kCaptionDataset(Dataset):
 
         input_ids = inputs["input_ids"][0]
         attention_mask = inputs["attention_mask"][0]
-        pixel_values = inputs.get("pixel_values", [None])[0]
-        image_grid_thw = inputs.get("image_grid_thw", [None])[0]
+        # pixel_values: (total_patches, channels) — keep whole tensor, NOT [0]
+        # image_grid_thw: (1, 3) — keep whole tensor so collate can cat along dim 0
+        pixel_values = inputs.get("pixel_values")
+        image_grid_thw = inputs.get("image_grid_thw")
+        # mm_token_type_ids: required by M-RoPE to distinguish image vs text positions
+        mm_token_type_ids = inputs["mm_token_type_ids"][0] if "mm_token_type_ids" in inputs else None
 
         # Labels = input_ids
         labels = input_ids.clone()
@@ -332,6 +339,7 @@ class Flickr30kCaptionDataset(Dataset):
             "attention_mask": attention_mask,
             "pixel_values": pixel_values,
             "image_grid_thw": image_grid_thw,
+            "mm_token_type_ids": mm_token_type_ids,
             "labels": labels,
         }
 
@@ -348,45 +356,47 @@ class Flickr30kEvalDataset:
 
 
 def collate_fn(batch: list[dict]) -> dict:
-    """Collate with dynamic padding."""
+    """Collate with dynamic padding for Qwen2-VL."""
     max_len = max(item["input_ids"].shape[0] for item in batch)
     pad_token_id = 151643  # Qwen2-VL pad token
 
     input_ids_list = []
     attention_mask_list = []
     labels_list = []
+    mm_token_type_ids_list = []
     pixel_values_list = []
     image_grid_thw_list = []
+    has_mm_tti = any(item.get("mm_token_type_ids") is not None for item in batch)
 
     for item in batch:
         seq_len = item["input_ids"].shape[0]
         pad_len = max_len - seq_len
 
         if pad_len > 0:
-            input_ids = torch.cat(
-                [
-                    item["input_ids"],
-                    torch.full((pad_len,), pad_token_id, dtype=torch.long),
-                ]
-            )
-            attention_mask = torch.cat(
-                [item["attention_mask"], torch.zeros(pad_len, dtype=torch.long)]
-            )
-            labels = torch.cat(
-                [item["labels"], torch.full((pad_len,), -100, dtype=torch.long)]
-            )
+            input_ids = torch.cat([item["input_ids"], torch.full((pad_len,), pad_token_id, dtype=torch.long)])
+            attention_mask = torch.cat([item["attention_mask"], torch.zeros(pad_len, dtype=torch.long)])
+            labels = torch.cat([item["labels"], torch.full((pad_len,), -100, dtype=torch.long)])
+            if has_mm_tti and item.get("mm_token_type_ids") is not None:
+                mm_tti = torch.cat([item["mm_token_type_ids"], torch.zeros(pad_len, dtype=torch.long)])
+            elif has_mm_tti:
+                mm_tti = torch.zeros(max_len, dtype=torch.long)
         else:
             input_ids = item["input_ids"]
             attention_mask = item["attention_mask"]
             labels = item["labels"]
+            if has_mm_tti:
+                _v = item.get("mm_token_type_ids")
+                mm_tti = _v if _v is not None else torch.zeros(max_len, dtype=torch.long)
 
         input_ids_list.append(input_ids)
         attention_mask_list.append(attention_mask)
         labels_list.append(labels)
+        if has_mm_tti:
+            mm_token_type_ids_list.append(mm_tti)
 
-        if item["pixel_values"] is not None:
+        if item.get("pixel_values") is not None:
             pixel_values_list.append(item["pixel_values"])
-        if item["image_grid_thw"] is not None:
+        if item.get("image_grid_thw") is not None:
             image_grid_thw_list.append(item["image_grid_thw"])
 
     result = {
@@ -395,10 +405,14 @@ def collate_fn(batch: list[dict]) -> dict:
         "labels": torch.stack(labels_list),
     }
 
+    if mm_token_type_ids_list:
+        result["mm_token_type_ids"] = torch.stack(mm_token_type_ids_list)
     if pixel_values_list:
-        result["pixel_values"] = torch.stack(pixel_values_list)
+        # Qwen2-VL expects flat (total_patches_across_batch, channels)
+        result["pixel_values"] = torch.cat(pixel_values_list, dim=0)
     if image_grid_thw_list:
-        result["image_grid_thw"] = torch.stack(image_grid_thw_list)
+        # Each item contributes (1, 3); cat gives (batch_size, 3)
+        result["image_grid_thw"] = torch.cat(image_grid_thw_list, dim=0)
 
     return result
 
