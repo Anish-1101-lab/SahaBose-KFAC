@@ -184,7 +184,19 @@ def build_lora_model():
         device_map="auto",
     )
 
-    for param in model.vision_tower.parameters():
+    vision_module = None
+    if hasattr(model, "vision_tower"):
+        vision_module = model.vision_tower
+    elif hasattr(model, "model") and hasattr(model.model, "vision_tower"):
+        vision_module = model.model.vision_tower
+
+    if vision_module is None:
+        raise AttributeError(
+            "Could not find the PaliGemma vision tower. Expected `model.vision_tower` "
+            "or `vision_tower` on the loaded model."
+        )
+
+    for param in vision_module.parameters():
         param.requires_grad = False
 
     lora_cfg = LoraConfig(
