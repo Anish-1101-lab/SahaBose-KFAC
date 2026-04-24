@@ -1,26 +1,10 @@
 """
-Image Captioning: BLIP on Flickr30k
-===================================
-Fine-tunes Salesforce BLIP captioning checkpoints on Flickr30k using
-HuggingFace Trainer.
+Image Captioning: Qwen2-VL on Flickr30k
+========================================
+Fine-tunes Qwen2-VL on Flickr30k using HuggingFace Trainer.
 
-BLIP (Bootstrapping Language-Image Pre-training) is a vision-language
-conditional generation model. For captioning, the processor prepares image
-pixels together with caption tokens, and the model is trained with standard
-teacher-forced language-model loss.
-
-Task overview
--------------
-Given an image, generate a natural language caption describing it.
-This is a generation task. The model is trained with cross-entropy loss over
-caption tokens conditioned on image features.
-
-Dataset: AnyModal/flickr30k
-  Fields used:
-    "image"            -> PIL Image
-    "original_alt_text"-> list[str] of 5 reference captions per image
-  We use all 5 captions as separate training examples and all 5 as references
-  during BLEU evaluation.
+Qwen2-VL is a vision-language model with dynamic resolution support.
+For captioning, images are processed with vision tokens interleaved with text.
 """
 
 from __future__ import annotations
@@ -33,10 +17,11 @@ import time
 import matplotlib.pyplot as plt
 import torch
 from datasets import load_dataset
+from qwen_vl_utils import process_vision_info
 from torch.utils.data import Dataset
 from transformers import (
-    BlipForConditionalGeneration,
-    BlipProcessor,
+    AutoProcessor,
+    Qwen2VLForConditionalGeneration,
     Trainer,
     TrainerCallback,
     TrainingArguments,
@@ -58,54 +43,40 @@ from saber_coverage import (
 # CONFIG
 # ============================================================================
 
-OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "ekfac", "shampoo"]
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "shampoo"]
 
-MODEL_CHECKPOINT = "Salesforce/blip-image-captioning-base"
+MODEL_CHECKPOINT = "Qwen/Qwen2-VL-2B-Instruct"
 DATASET_NAME = "AnyModal/flickr30k"
 CAPTION_FIELD = "original_alt_text"
 CAPTIONS_PER_IMAGE = 5
 
 # Data
-MAX_TRAIN_SAMPLES = 5000
+MAX_TRAIN_SAMPLES = 500
 MAX_VAL_SAMPLES = 500
-
-# Sequence length
-MAX_CAPTION_LENGTH = 64
 
 # Training
 EPOCHS = 1
-BATCH_SIZE = 16
+BATCH_SIZE = 16  # Smaller batch for 2B model with vision
 EVAL_BATCH_SIZE = 16
-GRAD_ACCUM = 3  # effective batch = 48
+GRAD_ACCUM = 4  # effective batch = 64
 MIXED_PRECISION = "bf16"
 LOG_INTERVAL = 1
 
 # Generation
-EVAL_GEN_SAMPLES = 500
-MAX_NEW_TOKENS = 30
-NUM_BEAMS = 3
+EVAL_GEN_SAMPLES = 100  # Reduced for faster eval
+MAX_NEW_TOKENS = 50
+NUM_BEAMS = 1  # Greedy decoding for speed
 
 # DataLoader
-NUM_WORKERS = min(4, os.cpu_count() or 1)
-PREFETCH_FACTOR = 2
+NUM_WORKERS = 0  # Set to 0 to avoid multiprocessing issues with vision processing
+PREFETCH_FACTOR = None
 PIN_MEMORY = True
 
 # AdamW
-ADAMW_LR = 2e-5
+ADAMW_LR = 1e-5
 ADAMW_WEIGHT_DECAY = 0.01
 
 # SABER
-# BLIP-base has hidden_size=768 (ViT-B encoder + BERT decoder).
-# max_full_factor_dim=1024 so all attention/embedding layers use full Kronecker factors.
-#
-# Damping fix: old damping=2.1 with eigenvalues ~O(1) (log_det~=815, k*~=430) gave
-# preconditioner weights 1/(eig+2.1) with only 3x dynamic range (0.15-0.48), scaling
-# gradients DOWN below identity. Dropped to 0.01: max gain = 1/0.01 = 100x; LR lowered
-# to 5e-6 to keep effective step size comparable to AdamW's 2e-5.
-#
-# BOSE re-enabled: with correct damping, tail suppression (lp_tail=10) now has a
-# meaningful effect - tail directions get weight 0.1 vs head weight ~1/(eig+0.01)~=1.
-# Previously, with damping=2.1, tail weight 1/2.1=0.48 ~= head weight -> BOSE was no-op.
 SABER_LR = 5e-6
 SABER_DAMPING = 0.01
 SABER_UPDATE_FREQ = 20
@@ -113,15 +84,11 @@ SABER_MOMENTUM = 0.9
 SABER_WEIGHT_DECAY = 0.01
 SABER_WARMUP_STEPS = 500
 SABER_MAX_FULL_FACTOR_DIM = 1024
-# BOSE disabled: kappa~1490 run showed tail directions (k*=485 suppressed vs KFAC's 662)
-# carry vocabulary signal for generation. KFAC outperformed SABER+BOSE by 2.6pp BLEU-4.
-# SABER now = KFAC + Saha annealing only, to isolate whether annealing helps or hurts.
 SABER_ENABLE_BOSE = False
-SABER_LP_TAIL = 10.0   # unused with BOSE off, kept sane
-SABER_MASS_TARGET = 0.7  # unused with BOSE off
+SABER_LP_TAIL = 10.0
+SABER_MASS_TARGET = 0.7
 
-# KFAC (vanilla - no BOSE, no Saha annealing)
-# Same damping fix as SABER. Lower LR proportionally.
+# KFAC
 KFAC_LR = 5e-6
 KFAC_DAMPING = 0.01
 KFAC_UPDATE_FREQ = 20
@@ -138,47 +105,38 @@ SHAMPOO_UPDATE_FREQ = 20
 SHAMPOO_EPSILON = 1e-4
 SHAMPOO_MAX_FULL_FACTOR_DIM = 1024
 
-# EKFAC
-EKFAC_LR = 5e-6
-EKFAC_MOMENTUM = 0.9
-EKFAC_WEIGHT_DECAY = 0.01
-EKFAC_UPDATE_FREQ = 20
-EKFAC_EPSILON = 1e-4
-EKFAC_MAX_FULL_FACTOR_DIM = 1024
-
 # General
 SEED = 1
 DEVICE = "auto"
-SAVE_PLOT = "flickr_captioning_blip.png"
-SAVE_METRICS = "flickr_captioning_blip_metrics.json"
+SAVE_PLOT = "flickr_captioning_qwen2vl.png"
+SAVE_METRICS = "flickr_captioning_qwen2vl_metrics.json"
 
 OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
     "kfac": "#F39C12",
     "saber": "#2ECC71",
-    "ekfac": "#16A085",
     "shampoo": "#8E44AD",
 }
 
-BLIP_FALLBACK_NAME_TOKENS = (
-    "class_embedding",
+QWEN2VL_FALLBACK_NAME_TOKENS = (
+    "rotary_emb",
+    "merger",
     "position_embedding",
-    "logit_scale",
 )
 
 
-def audit_saber_coverage_blip(model) -> dict:
+def audit_saber_coverage_qwen2vl(model) -> dict:
     return audit_saber_coverage(
         model,
-        fallback_name_tokens=BLIP_FALLBACK_NAME_TOKENS,
+        fallback_name_tokens=QWEN2VL_FALLBACK_NAME_TOKENS,
     )
 
 
-def validate_saber_coverage_blip(model) -> dict:
+def validate_saber_coverage_qwen2vl(model) -> dict:
     return validate_saber_coverage(
         model,
-        fallback_name_tokens=BLIP_FALLBACK_NAME_TOKENS,
-        label="BLIP SABER-KFAC/KFAC comparison",
+        fallback_name_tokens=QWEN2VL_FALLBACK_NAME_TOKENS,
+        label="Qwen2-VL SABER-KFAC/KFAC comparison",
     )
 
 
@@ -314,62 +272,135 @@ def plot_two_panel_metrics(
 
 
 class Flickr30kCaptionDataset(Dataset):
-    """Training dataset: one (image, caption) pair per item."""
+    """Training dataset for Qwen2-VL captioning."""
 
     def __init__(self, hf_dataset, processor):
         self.processor = processor
-        self.pairs: list[tuple] = []
+        self.data = []
+
         for item in hf_dataset:
             img = item["image"].convert("RGB")
             for cap in item[CAPTION_FIELD][:CAPTIONS_PER_IMAGE]:
-                self.pairs.append((img, cap))
+                self.data.append((img, cap))
 
     def __len__(self):
-        return len(self.pairs)
+        return len(self.data)
 
     def __getitem__(self, idx):
-        image, caption = self.pairs[idx]
+        image, caption = self.data[idx]
 
-        encoding = self.processor(
-            images=image,
-            text=caption,
-            padding="max_length",
-            truncation=True,
-            max_length=MAX_CAPTION_LENGTH,
+        # Simple format without chat template
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": image},
+                    {"type": "text", "text": "Describe this image."},
+                ],
+            }
+        ]
+
+        # Process text
+        text = self.processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=False
+        )
+
+        # Add caption
+        full_text = text + caption
+
+        # Process image
+        image_inputs, _ = process_vision_info(messages)
+
+        # Process together
+        inputs = self.processor(
+            text=[full_text],
+            images=image_inputs,
+            padding=False,
             return_tensors="pt",
         )
 
-        pixel_values = encoding["pixel_values"].squeeze(0)
-        input_ids = encoding["input_ids"].squeeze(0)
-        attention_mask = encoding["attention_mask"].squeeze(0)
+        input_ids = inputs["input_ids"][0]
+        attention_mask = inputs["attention_mask"][0]
+        pixel_values = inputs.get("pixel_values", [None])[0]
+        image_grid_thw = inputs.get("image_grid_thw", [None])[0]
 
+        # Labels = input_ids
         labels = input_ids.clone()
-        labels[labels == self.processor.tokenizer.pad_token_id] = -100
 
         return {
-            "pixel_values": pixel_values,
             "input_ids": input_ids,
             "attention_mask": attention_mask,
+            "pixel_values": pixel_values,
+            "image_grid_thw": image_grid_thw,
             "labels": labels,
         }
 
 
 class Flickr30kEvalDataset:
-    """Holds images and their five reference captions for BLEU evaluation."""
+    """Holds images and their reference captions for BLEU evaluation."""
 
     def __init__(self, hf_dataset):
-        self.images: list = []
-        self.references: list[list[str]] = []
+        self.images = []
+        self.references = []
         for item in hf_dataset:
             self.images.append(item["image"].convert("RGB"))
             self.references.append(item[CAPTION_FIELD][:CAPTIONS_PER_IMAGE])
 
 
 def collate_fn(batch: list[dict]) -> dict:
-    out = {}
-    for key in batch[0]:
-        out[key] = torch.stack([item[key] for item in batch])
-    return out
+    """Collate with dynamic padding."""
+    max_len = max(item["input_ids"].shape[0] for item in batch)
+    pad_token_id = 151643  # Qwen2-VL pad token
+
+    input_ids_list = []
+    attention_mask_list = []
+    labels_list = []
+    pixel_values_list = []
+    image_grid_thw_list = []
+
+    for item in batch:
+        seq_len = item["input_ids"].shape[0]
+        pad_len = max_len - seq_len
+
+        if pad_len > 0:
+            input_ids = torch.cat(
+                [
+                    item["input_ids"],
+                    torch.full((pad_len,), pad_token_id, dtype=torch.long),
+                ]
+            )
+            attention_mask = torch.cat(
+                [item["attention_mask"], torch.zeros(pad_len, dtype=torch.long)]
+            )
+            labels = torch.cat(
+                [item["labels"], torch.full((pad_len,), -100, dtype=torch.long)]
+            )
+        else:
+            input_ids = item["input_ids"]
+            attention_mask = item["attention_mask"]
+            labels = item["labels"]
+
+        input_ids_list.append(input_ids)
+        attention_mask_list.append(attention_mask)
+        labels_list.append(labels)
+
+        if item["pixel_values"] is not None:
+            pixel_values_list.append(item["pixel_values"])
+        if item["image_grid_thw"] is not None:
+            image_grid_thw_list.append(item["image_grid_thw"])
+
+    result = {
+        "input_ids": torch.stack(input_ids_list),
+        "attention_mask": torch.stack(attention_mask_list),
+        "labels": torch.stack(labels_list),
+    }
+
+    if pixel_values_list:
+        result["pixel_values"] = torch.stack(pixel_values_list)
+    if image_grid_thw_list:
+        result["image_grid_thw"] = torch.stack(image_grid_thw_list)
+
+    return result
 
 
 @torch.no_grad()
@@ -379,29 +410,49 @@ def compute_bleu(
     try:
         import sacrebleu
     except ImportError:
-        print("  sacrebleu not installed -> skipping BLEU. pip install sacrebleu")
+        print("  sacrebleu not installed -> skipping BLEU")
         return {"bleu1": 0.0, "bleu2": 0.0, "bleu3": 0.0, "bleu4": 0.0}
 
     model.eval()
     n = min(EVAL_GEN_SAMPLES, len(eval_data.images))
-    hypotheses: list[str] = []
+    hypotheses = []
 
     for img_idx in range(n):
         img = eval_data.images[img_idx]
-        enc = processor(images=img, return_tensors="pt").to(device)
+
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": img},
+                    {"type": "text", "text": "Describe this image."},
+                ],
+            }
+        ]
+
+        text = processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+
+        image_inputs, _ = process_vision_info(messages)
+
+        inputs = processor(
+            text=[text],
+            images=image_inputs,
+            return_tensors="pt",
+        ).to(device)
 
         with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
             out_ids = model.generate(
-                pixel_values=enc["pixel_values"],
+                **inputs,
                 max_new_tokens=MAX_NEW_TOKENS,
                 num_beams=NUM_BEAMS,
-                no_repeat_ngram_size=2,
-                length_penalty=0.8,
-                early_stopping=True,
+                do_sample=False,
             )
 
-        caption = processor.decode(out_ids[0], skip_special_tokens=True)
-        hypotheses.append(caption)
+        generated_ids = out_ids[0][inputs["input_ids"].shape[1] :]
+        caption = processor.decode(generated_ids, skip_special_tokens=True)
+        hypotheses.append(caption.strip())
 
     refs_transposed = [
         [eval_data.references[img_idx][ref_idx] for img_idx in range(n)]
@@ -432,9 +483,9 @@ class CaptionMetricsCallback(TrainerCallback):
         self.amp_dtype = amp_dtype
         self.profiler = profiler
 
-        self.train_losses: list[float] = []
-        self.step_times: list[float] = []
-        self.bleu_scores: list[dict] = []
+        self.train_losses = []
+        self.step_times = []
+        self.bleu_scores = []
         self._t0 = time.time()
 
     def on_log(self, args, state, control, logs=None, **kwargs):
@@ -466,7 +517,7 @@ class CaptionMetricsCallback(TrainerCallback):
 
 
 def build_optimizer(model, opt_name: str):
-    coverage_summary = audit_saber_coverage_blip(model)
+    coverage_summary = audit_saber_coverage_qwen2vl(model)
 
     if opt_name == "adamw":
         opt = torch.optim.AdamW(
@@ -474,14 +525,18 @@ def build_optimizer(model, opt_name: str):
             lr=ADAMW_LR,
             weight_decay=ADAMW_WEIGHT_DECAY,
         )
-        return opt, {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY}, coverage_summary
+        return (
+            opt,
+            {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY},
+            coverage_summary,
+        )
 
     from saber_optim_loader import load_saber_kfac
 
     SaberKFAC = load_saber_kfac()
 
     if opt_name == "saber":
-        coverage_summary = validate_saber_coverage_blip(model)
+        coverage_summary = validate_saber_coverage_qwen2vl(model)
         opt = SaberKFAC(
             model,
             lr=SABER_LR,
@@ -496,22 +551,21 @@ def build_optimizer(model, opt_name: str):
             max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
             enable_diagnostics=True,
             diagnostics_interval=SABER_UPDATE_FREQ,
+            trainable_only=True,
         )
-        return opt, {
-            "lr": SABER_LR,
-            "damping": SABER_DAMPING,
-            "lp_tail": SABER_LP_TAIL,
-            "mass_target": SABER_MASS_TARGET,
-            "update_freq": SABER_UPDATE_FREQ,
-            "momentum": SABER_MOMENTUM,
-            "weight_decay": SABER_WEIGHT_DECAY,
-            "warmup_steps": SABER_WARMUP_STEPS,
-            "enable_bose": SABER_ENABLE_BOSE,
-            "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
-        }, coverage_summary
+        return (
+            opt,
+            {
+                "lr": SABER_LR,
+                "damping": SABER_DAMPING,
+                "update_freq": SABER_UPDATE_FREQ,
+                "enable_bose": SABER_ENABLE_BOSE,
+            },
+            coverage_summary,
+        )
 
     if opt_name == "kfac":
-        coverage_summary = validate_saber_coverage_blip(model)
+        coverage_summary = validate_saber_coverage_qwen2vl(model)
         opt = SaberKFAC(
             model,
             lr=KFAC_LR,
@@ -524,17 +578,17 @@ def build_optimizer(model, opt_name: str):
             max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
             enable_diagnostics=True,
             diagnostics_interval=KFAC_UPDATE_FREQ,
+            trainable_only=True,
         )
-        return opt, {
-            "lr": KFAC_LR,
-            "damping": KFAC_DAMPING,
-            "update_freq": KFAC_UPDATE_FREQ,
-            "momentum": KFAC_MOMENTUM,
-            "weight_decay": KFAC_WEIGHT_DECAY,
-            "warmup_steps": KFAC_WARMUP_STEPS,
-            "enable_bose": False,
-            "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
-        }, coverage_summary
+        return (
+            opt,
+            {
+                "lr": KFAC_LR,
+                "damping": KFAC_DAMPING,
+                "update_freq": KFAC_UPDATE_FREQ,
+            },
+            coverage_summary,
+        )
 
     if opt_name == "shampoo":
         from saber.shampoo import Shampoo
@@ -548,38 +602,10 @@ def build_optimizer(model, opt_name: str):
             epsilon=SHAMPOO_EPSILON,
             max_full_factor_dim=SHAMPOO_MAX_FULL_FACTOR_DIM,
         )
-        return opt, {
-            "lr": SHAMPOO_LR,
-            "momentum": SHAMPOO_MOMENTUM,
-            "weight_decay": SHAMPOO_WEIGHT_DECAY,
-            "update_freq": SHAMPOO_UPDATE_FREQ,
-            "epsilon": SHAMPOO_EPSILON,
-            "max_full_factor_dim": SHAMPOO_MAX_FULL_FACTOR_DIM,
-        }, coverage_summary
-
-    if opt_name == "ekfac":
-        from saber.ekfac import EKFAC
-
-        opt = EKFAC(
-            model,
-            lr=EKFAC_LR,
-            momentum=EKFAC_MOMENTUM,
-            weight_decay=EKFAC_WEIGHT_DECAY,
-            update_freq=EKFAC_UPDATE_FREQ,
-            epsilon=EKFAC_EPSILON,
-            max_full_factor_dim=EKFAC_MAX_FULL_FACTOR_DIM,
-            trainable_only=True,
-        )
-        return opt, {
-            "lr": EKFAC_LR,
-            "momentum": EKFAC_MOMENTUM,
-            "weight_decay": EKFAC_WEIGHT_DECAY,
-            "update_freq": EKFAC_UPDATE_FREQ,
-            "epsilon": EKFAC_EPSILON,
-            "max_full_factor_dim": EKFAC_MAX_FULL_FACTOR_DIM,
-        }, coverage_summary
+        return opt, {"lr": SHAMPOO_LR}, coverage_summary
 
     raise ValueError(f"Unknown optimizer: {opt_name}")
+
 
 def run_training(
     model,
@@ -598,15 +624,9 @@ def run_training(
     bf16 = MIXED_PRECISION == "bf16" and device.type == "cuda"
     fp16 = MIXED_PRECISION == "fp16" and device.type == "cuda"
 
-    is_second_order = opt_name in {"saber", "kfac", "ekfac", "shampoo"}
-    # Cosine decay hurts second-order methods on short runs: LR hits near-zero just as
-    # K-FAC factors finish converging (~500 steps), wiping out the curvature benefit.
-    # Keep constant LR for second-order; AdamW uses cosine as usual.
+    is_second_order = opt_name in {"saber", "kfac", "shampoo"}
     scheduler_type = "constant" if is_second_order else "cosine"
-    warmup_steps_count = (
-        0 if is_second_order
-        else int(0.06 * (len(train_dataset) // (BATCH_SIZE * GRAD_ACCUM)) * EPOCHS)
-    )
+    warmup_steps_count = 0 if is_second_order else 100
 
     out_dir = str(run_dir / f"trainer_{opt_name}")
     os.makedirs(out_dir, exist_ok=True)
@@ -617,28 +637,8 @@ def run_training(
         per_device_train_batch_size=BATCH_SIZE,
         per_device_eval_batch_size=EVAL_BATCH_SIZE,
         gradient_accumulation_steps=GRAD_ACCUM,
-        learning_rate=(
-            ADAMW_LR
-            if opt_name == "adamw"
-            else SABER_LR
-            if opt_name == "saber"
-            else KFAC_LR
-            if opt_name == "kfac"
-            else EKFAC_LR
-            if opt_name == "ekfac"
-            else SHAMPOO_LR
-        ),
-        weight_decay=(
-            ADAMW_WEIGHT_DECAY
-            if opt_name == "adamw"
-            else SABER_WEIGHT_DECAY
-            if opt_name == "saber"
-            else KFAC_WEIGHT_DECAY
-            if opt_name == "kfac"
-            else EKFAC_WEIGHT_DECAY
-            if opt_name == "ekfac"
-            else SHAMPOO_WEIGHT_DECAY
-        ),
+        learning_rate=ADAMW_LR if opt_name == "adamw" else SABER_LR,
+        weight_decay=ADAMW_WEIGHT_DECAY if opt_name == "adamw" else SABER_WEIGHT_DECAY,
         lr_scheduler_type=scheduler_type,
         warmup_steps=warmup_steps_count,
         logging_steps=LOG_INTERVAL,
@@ -649,7 +649,7 @@ def run_training(
         bf16=bf16,
         fp16=fp16,
         dataloader_num_workers=NUM_WORKERS,
-        dataloader_prefetch_factor=PREFETCH_FACTOR if NUM_WORKERS > 0 else None,
+        dataloader_prefetch_factor=PREFETCH_FACTOR,
         dataloader_pin_memory=PIN_MEMORY and device.type == "cuda",
         dataloader_drop_last=True,
         gradient_checkpointing=False,
@@ -706,13 +706,13 @@ def run_training(
 
 
 def main():
-    args = parse_runtime_args_with_profiler("Flickr30k captioning with BLIP")
-    run_dir = prepare_run_dir("flickr_captioning_blip")
+    args = parse_runtime_args_with_profiler("Flickr30k captioning with Qwen2-VL")
+    run_dir = prepare_run_dir("flickr_captioning_qwen2vl")
     print(f"Run directory: {run_dir}")
 
     global SAVE_PLOT, SAVE_METRICS
-    SAVE_PLOT = str(run_dir / "flickr_captioning_blip.png")
-    SAVE_METRICS = str(run_dir / "flickr_captioning_blip_metrics.json")
+    SAVE_PLOT = str(run_dir / "flickr_captioning_qwen2vl.png")
+    SAVE_METRICS = str(run_dir / "flickr_captioning_qwen2vl_metrics.json")
 
     torch.manual_seed(SEED)
     if torch.cuda.is_available():
@@ -738,9 +738,7 @@ def main():
     print(f"Train images: {len(raw_train):,}  Val images: {len(raw_val):,}")
 
     print(f"Loading {MODEL_CHECKPOINT}...")
-    processor = BlipProcessor.from_pretrained(MODEL_CHECKPOINT)
-    if processor.tokenizer.pad_token is None:
-        processor.tokenizer.pad_token = processor.tokenizer.eos_token
+    processor = AutoProcessor.from_pretrained(MODEL_CHECKPOINT)
 
     print("Building datasets...")
     train_dataset = Flickr30kCaptionDataset(raw_train, processor)
@@ -754,7 +752,7 @@ def main():
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(SEED)
 
-        model = BlipForConditionalGeneration.from_pretrained(
+        model = Qwen2VLForConditionalGeneration.from_pretrained(
             MODEL_CHECKPOINT,
             torch_dtype=torch.bfloat16 if MIXED_PRECISION == "bf16" else torch.float32,
         ).to(device)
@@ -826,7 +824,7 @@ def main():
     plot_two_panel_metrics(
         results,
         save_plot=SAVE_PLOT,
-        suptitle="Flickr30k Image Captioning (BLIP)",
+        suptitle="Flickr30k Image Captioning (Qwen2-VL-2B)",
         left_metric="train_losses",
         left_title="Training Loss",
         left_xlabel="Log Step",
