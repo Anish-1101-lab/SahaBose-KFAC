@@ -1,318 +1,534 @@
 """
-Visual Question Answering: ViLT on VQAv2
-==========================================
-Fine-tunes ViLT (Vision-and-Language Transformer) on VQAv2
-using AdamW as a baseline. VQA is treated as multi-label
-classification over ~3k answer classes.
+VQAv2 fine-tuning: PaliGemma + LoRA with shared optimizer plumbing.
 
-All config is hardcoded at the top. Primary training config is hardcoded; profiler flags are available via CLI.
+This script follows the same optimizer integration pattern as the other
+multimodal training entrypoints in `src/`:
 
-Requires: torch, transformers, datasets, Pillow, matplotlib
-    pip install transformers datasets Pillow matplotlib
+- SABER/KFAC come from `src/saber-optim/` via `saber_optim_loader.py`
+- EKFAC / Shampoo come from the lightweight local `src/saber/` package
+- AdamW uses the Trainer built-in path
 
-Note: First run downloads COCO images (~13GB train, ~6GB val).
-      Use MAX_SAMPLES to limit data for quick experiments.
+The dataset and collator remain VQA-specific, but optimizer construction,
+coverage validation, profiler wiring, and result reporting now match the rest
+of the repo.
 """
 
-import itertools
+from __future__ import annotations
+
 import json
 import os
 import time
+from typing import Optional
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from datasets import load_dataset
+from peft import LoraConfig, get_peft_model
 from PIL import Image
-from torch.utils.data import DataLoader, Dataset
-from transformers import ViltProcessor, ViltForQuestionAnswering
+from transformers import (
+    AutoProcessor,
+    PaliGemmaForConditionalGeneration,
+    Trainer,
+    TrainerCallback,
+    TrainingArguments,
+)
 
 from profiler_toolbox import create_profiler_session, should_profile_optimizer
 from run_utils import prepare_run_dir
+from saber_coverage import audit_saber_coverage, format_saber_coverage, validate_saber_coverage
+from saber_optim_loader import load_saber_kfac
 from train_script_utils import parse_runtime_args_with_profiler, plot_two_panel_metrics
-from train_text_retrieval import format_optimizer_diagnostics, summarize_optimizer_diagnostics
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# CONFIG
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+SaberKFAC = load_saber_kfac()
 
-# Model
-MODEL_CHECKPOINT = "dandelin/vilt-b32-mlm"  # MLM-pretrained ViLT (no VQA head yet)
 
-# Data
-MAX_TRAIN_SAMPLES = 2000        # Load only a small slice from train by default
-MAX_VAL_SAMPLES = 500           # Keep validation small for quick experiments
-DATASET_NUM_PROC = 4
+# -----------------------------------------------------------------------------
+# Configuration
+# -----------------------------------------------------------------------------
 
-# Training
-EPOCHS = 5
-BATCH_SIZE = 8
-EVAL_BATCH_SIZE = 16
-MIXED_PRECISION = "bf16"        # "none", "bf16", "fp16"
-LOG_INTERVAL = 20
+OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "ekfac", "shampoo"]
 
-# AdamW
-LR = 5e-5
-WEIGHT_DECAY = 0.01
+MODEL_NAME = "google/paligemma-3b-mix-224"
+TRAIN_REPO = "Multimodal-Fatima/VQAv2_train"
+VAL_RATIO = 0.1
 
-# DataLoader
+MAX_TRAIN_SAMPLES = 20_000
+MAX_VAL_SAMPLES = 5_000
+MAX_LENGTH = 256
+MAP_NUM_PROC = 4
+
+LORA_RANK = 8
+LORA_ALPHA = 16
+LORA_DROPOUT = 0.05
+LORA_TARGETS = ["q_proj", "v_proj"]
+
+EPOCHS = 1
+BATCH_SIZE = 4
+EVAL_BATCH_SIZE = 4
+GRAD_ACCUM = 4
+BF16 = True
+LOG_INTERVAL = 50
 NUM_WORKERS = min(4, os.cpu_count() or 1)
 PREFETCH_FACTOR = 2
 PIN_MEMORY = True
 
-# General
-SEED = 1
-DEVICE = "auto"
-SAVE_PLOT = "vqa_adamw_baseline.png"
-SAVE_METRICS = "vqa_adamw_metrics.json"
+ADAMW_LR = 5e-5
+ADAMW_WEIGHT_DECAY = 0.01
+ADAMW_WARMUP_RATIO = 0.1
+MAX_GRAD_NORM = 1.0
+
+SABER_LR = 1e-4
+SABER_DAMPING = 0.1
+SABER_UPDATE_FREQ = 10
+SABER_MOMENTUM = 0.9
+SABER_WEIGHT_DECAY = 0.01
+SABER_WARMUP_STEPS = 200
+SABER_MAX_FULL_FACTOR_DIM = 2048
+SABER_ENABLE_BOSE = True
+
+KFAC_LR = 1e-4
+KFAC_DAMPING = 0.1
+KFAC_UPDATE_FREQ = 10
+KFAC_MOMENTUM = 0.9
+KFAC_WEIGHT_DECAY = 0.01
+KFAC_WARMUP_STEPS = 200
+KFAC_MAX_FULL_FACTOR_DIM = 2048
+
+EKFAC_LR = 1e-4
+EKFAC_MOMENTUM = 0.9
+EKFAC_WEIGHT_DECAY = 0.01
+EKFAC_UPDATE_FREQ = 10
+EKFAC_EPSILON = 1e-4
+EKFAC_MAX_FULL_FACTOR_DIM = 2048
+
+SHAMPOO_LR = 1e-4
+SHAMPOO_MOMENTUM = 0.9
+SHAMPOO_WEIGHT_DECAY = 0.01
+SHAMPOO_UPDATE_FREQ = 10
+SHAMPOO_EPSILON = 1e-4
+SHAMPOO_MAX_FULL_FACTOR_DIM = 2048
+
+SEED = 42
+OPTIMIZER_COLORS = {
+    "adamw": "#3498DB",
+    "kfac": "#F39C12",
+    "saber": "#2ECC71",
+    "ekfac": "#16A085",
+    "shampoo": "#8E44AD",
+}
 
 
-def resolve_subset_split(split_name, max_samples):
-    if max_samples is None:
-        return split_name
-    return f"{split_name}[:{int(max_samples)}]"
+# -----------------------------------------------------------------------------
+# Dataset helpers
+# -----------------------------------------------------------------------------
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# DATASET
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+def format_vqav2_fatima(example: dict) -> dict:
+    return {
+        "image": example["image"],
+        "question": example["question"],
+        "answer": example.get("multiple_choice_answer") or "",
+    }
 
-class VQADataset(Dataset):
-    """
-    Wraps the Graphcore/vqa dataset for ViLT.
 
-    Each sample is an (image, question) pair with soft multi-label targets
-    over the answer vocabulary. The label field contains answer ids and
-    their confidence weights (scores).
-    """
-
-    def __init__(self, hf_dataset, processor, id2label, label2id):
-        self.data = hf_dataset
+class VQACollator:
+    def __init__(self, processor, max_length: int = MAX_LENGTH):
         self.processor = processor
-        self.num_labels = len(id2label)
-        self.id2label = id2label
-        self.label2id = label2id
+        self.max_length = max_length
 
-    def __len__(self):
-        return len(self.data)
+    def __call__(self, examples: list[dict]) -> dict:
+        images = []
+        for ex in examples:
+            image = ex["image"]
+            if not isinstance(image, Image.Image):
+                image = Image.fromarray(image)
+            images.append(image.convert("RGB"))
 
-    def __getitem__(self, idx):
-        item = self.data[idx]
-
-        # Load image from path
-        image = Image.open(item["image_id"]).convert("RGB")
-        question = item["question"]
-
-        # Process image + text
-        encoding = self.processor(
-            image, question,
+        texts = [f"<image> {ex['question']}\n{ex['answer']}" for ex in examples]
+        batch = self.processor(
+            text=texts,
+            images=images,
+            return_tensors="pt",
             padding="max_length",
             truncation=True,
-            return_tensors="pt",
+            max_length=self.max_length,
         )
-        # Remove batch dim added by processor
-        encoding = {k: v.squeeze(0) for k, v in encoding.items()}
 
-        # Build soft target vector
-        target = torch.zeros(self.num_labels)
-        for label_id, score in zip(item["label"]["ids"], item["label"]["weights"]):
-            if label_id in self.label2id.values() or label_id < self.num_labels:
-                target[label_id] = score
-        encoding["labels"] = target
+        labels = batch["input_ids"].clone()
+        newline_ids = self.processor.tokenizer.encode("\n", add_special_tokens=False)
+        if newline_ids:
+            newline_id = newline_ids[0]
+            for row_idx in range(labels.shape[0]):
+                row = labels[row_idx].tolist()
+                try:
+                    sep_pos = row.index(newline_id)
+                    labels[row_idx, : sep_pos + 1] = -100
+                except ValueError:
+                    pass
 
-        return encoding
-
-
-def build_label_mappings(dataset):
-    """
-    Builds id2label and label2id from the dataset's label vocabulary.
-    Labels in Graphcore/vqa are string answer ids that map to answer text.
-    """
-    all_label_ids = []
-    for item in dataset:
-        all_label_ids.extend(item["label"]["ids"])
-
-    unique_ids = sorted(set(all_label_ids))
-    # The ids in Graphcore/vqa are already integer indices into the VQA answer vocab.
-    # We just need to know how many there are.
-    num_labels = max(unique_ids) + 1 if unique_ids else 0
-
-    # For ViLT VQA, the standard label file has 3129 classes.
-    # We'll use the standard label file for id2label mapping.
-    # If labels in our subset are within that range, this works directly.
-    try:
-        from huggingface_hub import hf_hub_download
-        label_file = hf_hub_download(
-            repo_id="datasets/huggingface/label-files",
-            filename="vqa2-id2label.json",
-            repo_type="dataset",
-        )
-        with open(label_file, "r") as f:
-            id2label = json.load(f)
-        id2label = {int(k): v for k, v in id2label.items()}
-        label2id = {v: k for k, v in id2label.items()}
-        print(f"Loaded standard VQA label file: {len(id2label)} answer classes")
-    except Exception as e:
-        print(f"Could not load standard label file ({e}), building from data...")
-        id2label = {i: str(i) for i in range(num_labels)}
-        label2id = {str(i): i for i in range(num_labels)}
-
-    return id2label, label2id
+        labels[labels == self.processor.tokenizer.pad_token_id] = -100
+        batch["labels"] = labels
+        return batch
 
 
-def collate_fn(batch):
-    """Collates a list of encoded samples into a batch."""
-    keys = batch[0].keys()
-    collated = {}
-    for k in keys:
-        if k == "labels":
-            collated[k] = torch.stack([item[k] for item in batch])
-        else:
-            collated[k] = torch.stack([item[k] for item in batch])
-    return collated
+# -----------------------------------------------------------------------------
+# Model / optimizer helpers
+# -----------------------------------------------------------------------------
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# TRAINING
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+def build_lora_model():
+    use_bf16 = BF16 and torch.cuda.is_available()
+    model = PaliGemmaForConditionalGeneration.from_pretrained(
+        MODEL_NAME,
+        torch_dtype=torch.bfloat16 if use_bf16 else torch.float32,
+        device_map="auto",
+    )
 
-def evaluate(model, loader, device, use_amp, amp_dtype, profiler):
-    """Computes val loss and top-1 accuracy (argmax match against best answer)."""
-    model.eval()
-    total_loss, correct, total = 0.0, 0, 0
+    for param in model.vision_tower.parameters():
+        param.requires_grad = False
 
-    with torch.no_grad():
-        for batch in loader:
-            pixel_values = batch["pixel_values"].to(device, non_blocking=True)
-            input_ids = batch["input_ids"].to(device, non_blocking=True)
-            attention_mask = batch["attention_mask"].to(device, non_blocking=True)
-            token_type_ids = batch.get("token_type_ids")
-            if token_type_ids is not None:
-                token_type_ids = token_type_ids.to(device, non_blocking=True)
-            pixel_mask = batch.get("pixel_mask")
-            if pixel_mask is not None:
-                pixel_mask = pixel_mask.to(device, non_blocking=True)
-            labels = batch["labels"].to(device, non_blocking=True)
-
-            with profiler.phase("eval_step"):
-                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    outputs = model(
-                    input_ids=input_ids,
-                    attention_mask=attention_mask,
-                    token_type_ids=token_type_ids,
-                    pixel_values=pixel_values,
-                    pixel_mask=pixel_mask,
-                    labels=labels,
-                )
-                loss = outputs.loss
-
-            total_loss += loss.item()
-
-            # Top-1 accuracy: does our argmax match the highest-weight answer?
-            preds = outputs.logits.argmax(dim=-1)
-            targets = labels.argmax(dim=-1)
-            correct += (preds == targets).sum().item()
-            total += labels.size(0)
-
-    model.train()
-    return total_loss / max(len(loader), 1), 100.0 * correct / max(total, 1)
+    lora_cfg = LoraConfig(
+        r=LORA_RANK,
+        lora_alpha=LORA_ALPHA,
+        lora_dropout=LORA_DROPOUT,
+        target_modules=LORA_TARGETS,
+        task_type="CAUSAL_LM",
+    )
+    model = get_peft_model(model, lora_cfg)
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
+    model.print_trainable_parameters()
+    return model
 
 
-def run_training(model, train_loader, val_loader, optimizer, device, profiler):
-    model.train()
-    with profiler.phase("zero_grad"):
-        optimizer.zero_grad(set_to_none=True)
-    start = time.time()
+def audit_saber_coverage_vqa(model) -> dict:
+    return audit_saber_coverage(model)
 
-    train_losses, val_losses, val_accs, step_times = [], [], [], []
-    global_step = 0
-    running_loss_sum, running_correct, running_total = 0.0, 0, 0
 
-    amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(MIXED_PRECISION)
-    use_amp = amp_dtype is not None and device.type == "cuda"
-    use_scaler = use_amp and amp_dtype == torch.float16
-    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+def validate_saber_coverage_vqa(model) -> dict:
+    return validate_saber_coverage(
+        model,
+        label="PaliGemma VQA SABER-KFAC/KFAC comparison",
+    )
 
-    for epoch in range(1, EPOCHS + 1):
-        epoch_start = time.time()
 
-        for batch in train_loader:
-            pixel_values = batch["pixel_values"].to(device, non_blocking=True)
-            input_ids = batch["input_ids"].to(device, non_blocking=True)
-            attention_mask = batch["attention_mask"].to(device, non_blocking=True)
-            token_type_ids = batch.get("token_type_ids")
-            if token_type_ids is not None:
-                token_type_ids = token_type_ids.to(device, non_blocking=True)
-            pixel_mask = batch.get("pixel_mask")
-            if pixel_mask is not None:
-                pixel_mask = pixel_mask.to(device, non_blocking=True)
-            labels = batch["labels"].to(device, non_blocking=True)
+def _mean_or_none(values):
+    values = [float(v) for v in values if v is not None]
+    if not values:
+        return None
+    return sum(values) / len(values)
 
-            with profiler.phase("forward"):
-                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    outputs = model(
-                    input_ids=input_ids,
-                    attention_mask=attention_mask,
-                    token_type_ids=token_type_ids,
-                    pixel_values=pixel_values,
-                    pixel_mask=pixel_mask,
-                    labels=labels,
-                )
-                loss = outputs.loss
 
-            with profiler.phase("backward"):
-                if use_scaler:
-                    scaler.scale(loss).backward()
-                else:
-                    loss.backward()
+def unwrap_optimizer(optimizer):
+    current = optimizer
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if hasattr(current, "diagnostics_history"):
+            return current
+        next_opt = getattr(current, "optimizer", None)
+        if next_opt is None:
+            return current
+        current = next_opt
+    return optimizer
 
-            with profiler.phase("optimizer_step"):
-                if use_scaler:
-                    scaler.step(optimizer)
-                    scaler.update()
-                else:
-                    optimizer.step()
-            profiler.on_optimizer_step()
 
-            with profiler.phase("zero_grad"):
-                optimizer.zero_grad(set_to_none=True)
+def summarize_optimizer_diagnostics(optimizer) -> dict:
+    optimizer = unwrap_optimizer(optimizer)
+    history = getattr(optimizer, "diagnostics_history", None)
+    if not history:
+        return {
+            "diagnostics_count": 0,
+            "mean_kappa": None,
+            "mean_k_star": None,
+            "mean_log_det": None,
+        }
 
-            # Track metrics
-            preds = outputs.logits.detach().argmax(dim=-1)
-            targets = labels.argmax(dim=-1)
-            running_correct += (preds == targets).sum().item()
-            running_total += labels.size(0)
-            running_loss_sum += loss.item()
-            global_step += 1
-
-            if global_step % LOG_INTERVAL == 0:
-                elapsed = time.time() - start
-                avg_loss = running_loss_sum / LOG_INTERVAL
-                acc = 100.0 * running_correct / max(running_total, 1)
-                print(
-                    f"Epoch {epoch} | Step {global_step:5d} | "
-                    f"Loss {avg_loss:.4f} | Acc {acc:.2f}% | Time {elapsed:.1f}s"
-                )
-                train_losses.append(avg_loss)
-                step_times.append(elapsed)
-                running_loss_sum, running_correct, running_total = 0.0, 0, 0
-
-        epoch_time = time.time() - epoch_start
-        vl, va = evaluate(model, val_loader, device, use_amp, amp_dtype, profiler)
-        val_losses.append(vl)
-        val_accs.append(va)
-        print(f"Epoch {epoch} done | Val Loss {vl:.4f} | Val Acc {va:.2f}% | Time {epoch_time:.1f}s")
-
-    total_time = time.time() - start
-    diag_summary = summarize_optimizer_diagnostics(optimizer)
     return {
-        "train_losses": train_losses,
-        "val_losses": val_losses,
-        "val_accs": val_accs,
-        "step_times": step_times,
+        "diagnostics_count": len(history),
+        "mean_kappa": _mean_or_none([d.get("kappa") for d in history]),
+        "mean_k_star": _mean_or_none([d.get("k_star") for d in history]),
+        "mean_log_det": _mean_or_none([d.get("log_det") for d in history]),
+    }
+
+
+def format_optimizer_diagnostics(diag_summary: dict) -> str:
+    diag_count = int(diag_summary.get("diagnostics_count") or 0)
+    if diag_count <= 0:
+        return "Diagnostics: n/a"
+
+    mean_kappa = diag_summary.get("mean_kappa")
+    mean_k_star = diag_summary.get("mean_k_star")
+    mean_log_det = diag_summary.get("mean_log_det")
+    kappa_str = f"{mean_kappa:.4g}" if mean_kappa is not None else "n/a"
+    k_star_str = f"{mean_k_star:.3f}" if mean_k_star is not None else "n/a"
+    log_det_str = f"{mean_log_det:.4g}" if mean_log_det is not None else "n/a"
+    return (
+        f"Diagnostics ({diag_count}): "
+        f"kappa={kappa_str} | k*={k_star_str} | log_det={log_det_str}"
+    )
+
+
+def build_optimizer(model, opt_name: str):
+    coverage_summary = audit_saber_coverage_vqa(model)
+
+    if opt_name == "adamw":
+        hp = {
+            "lr": ADAMW_LR,
+            "weight_decay": ADAMW_WEIGHT_DECAY,
+            "warmup_ratio": ADAMW_WARMUP_RATIO,
+        }
+        return None, hp, coverage_summary
+
+    if opt_name == "saber":
+        coverage_summary = validate_saber_coverage_vqa(model)
+        opt = SaberKFAC(
+            model,
+            lr=SABER_LR,
+            damping=SABER_DAMPING,
+            update_freq=SABER_UPDATE_FREQ,
+            momentum=SABER_MOMENTUM,
+            weight_decay=SABER_WEIGHT_DECAY,
+            warmup_steps=SABER_WARMUP_STEPS,
+            enable_bose=SABER_ENABLE_BOSE,
+            max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
+            trainable_only=True,
+            lora_only=True,
+            enable_diagnostics=True,
+            diagnostics_interval=SABER_UPDATE_FREQ,
+        )
+        hp = {
+            "lr": SABER_LR,
+            "damping": SABER_DAMPING,
+            "update_freq": SABER_UPDATE_FREQ,
+            "momentum": SABER_MOMENTUM,
+            "weight_decay": SABER_WEIGHT_DECAY,
+            "warmup_steps": SABER_WARMUP_STEPS,
+            "enable_bose": SABER_ENABLE_BOSE,
+            "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
+        }
+        return opt, hp, coverage_summary
+
+    if opt_name == "kfac":
+        coverage_summary = validate_saber_coverage_vqa(model)
+        opt = SaberKFAC(
+            model,
+            lr=KFAC_LR,
+            damping=KFAC_DAMPING,
+            update_freq=KFAC_UPDATE_FREQ,
+            momentum=KFAC_MOMENTUM,
+            weight_decay=KFAC_WEIGHT_DECAY,
+            warmup_steps=KFAC_WARMUP_STEPS,
+            enable_bose=False,
+            max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
+            trainable_only=True,
+            lora_only=True,
+            enable_diagnostics=True,
+            diagnostics_interval=KFAC_UPDATE_FREQ,
+        )
+        hp = {
+            "lr": KFAC_LR,
+            "damping": KFAC_DAMPING,
+            "update_freq": KFAC_UPDATE_FREQ,
+            "momentum": KFAC_MOMENTUM,
+            "weight_decay": KFAC_WEIGHT_DECAY,
+            "warmup_steps": KFAC_WARMUP_STEPS,
+            "enable_bose": False,
+            "max_full_factor_dim": KFAC_MAX_FULL_FACTOR_DIM,
+        }
+        return opt, hp, coverage_summary
+
+    if opt_name == "ekfac":
+        from saber.ekfac import EKFAC
+
+        opt = EKFAC(
+            model,
+            lr=EKFAC_LR,
+            momentum=EKFAC_MOMENTUM,
+            weight_decay=EKFAC_WEIGHT_DECAY,
+            update_freq=EKFAC_UPDATE_FREQ,
+            epsilon=EKFAC_EPSILON,
+            max_full_factor_dim=EKFAC_MAX_FULL_FACTOR_DIM,
+            trainable_only=True,
+        )
+        hp = {
+            "lr": EKFAC_LR,
+            "momentum": EKFAC_MOMENTUM,
+            "weight_decay": EKFAC_WEIGHT_DECAY,
+            "update_freq": EKFAC_UPDATE_FREQ,
+            "epsilon": EKFAC_EPSILON,
+            "max_full_factor_dim": EKFAC_MAX_FULL_FACTOR_DIM,
+        }
+        return opt, hp, coverage_summary
+
+    if opt_name == "shampoo":
+        from saber.shampoo import Shampoo
+
+        opt = Shampoo(
+            [p for p in model.parameters() if p.requires_grad],
+            lr=SHAMPOO_LR,
+            momentum=SHAMPOO_MOMENTUM,
+            weight_decay=SHAMPOO_WEIGHT_DECAY,
+            update_freq=SHAMPOO_UPDATE_FREQ,
+            epsilon=SHAMPOO_EPSILON,
+            max_full_factor_dim=SHAMPOO_MAX_FULL_FACTOR_DIM,
+        )
+        hp = {
+            "lr": SHAMPOO_LR,
+            "momentum": SHAMPOO_MOMENTUM,
+            "weight_decay": SHAMPOO_WEIGHT_DECAY,
+            "update_freq": SHAMPOO_UPDATE_FREQ,
+            "epsilon": SHAMPOO_EPSILON,
+            "max_full_factor_dim": SHAMPOO_MAX_FULL_FACTOR_DIM,
+        }
+        return opt, hp, coverage_summary
+
+    raise ValueError(f"Unknown optimizer: {opt_name}")
+
+
+def build_training_args(opt_name: str, output_dir: str) -> TrainingArguments:
+    is_second_order = opt_name in {"saber", "kfac", "ekfac", "shampoo"}
+    use_bf16 = BF16 and torch.cuda.is_available()
+    learning_rate = ADAMW_LR if opt_name == "adamw" else (
+        SABER_LR if opt_name == "saber" else (
+            KFAC_LR if opt_name == "kfac" else (
+                EKFAC_LR if opt_name == "ekfac" else SHAMPOO_LR
+            )
+        )
+    )
+    weight_decay = ADAMW_WEIGHT_DECAY if opt_name == "adamw" else (
+        SABER_WEIGHT_DECAY if opt_name == "saber" else (
+            KFAC_WEIGHT_DECAY if opt_name == "kfac" else (
+                EKFAC_WEIGHT_DECAY if opt_name == "ekfac" else SHAMPOO_WEIGHT_DECAY
+            )
+        )
+    )
+
+    return TrainingArguments(
+        output_dir=output_dir,
+        num_train_epochs=EPOCHS,
+        per_device_train_batch_size=BATCH_SIZE,
+        per_device_eval_batch_size=EVAL_BATCH_SIZE,
+        gradient_accumulation_steps=GRAD_ACCUM,
+        learning_rate=learning_rate,
+        weight_decay=weight_decay,
+        warmup_ratio=0.0 if is_second_order else ADAMW_WARMUP_RATIO,
+        lr_scheduler_type="constant" if is_second_order else "cosine",
+        bf16=use_bf16,
+        max_grad_norm=MAX_GRAD_NORM if opt_name == "adamw" else 0.0,
+        eval_strategy="epoch",
+        save_strategy="no",
+        logging_steps=LOG_INTERVAL,
+        seed=SEED,
+        report_to="none",
+        remove_unused_columns=False,
+        dataloader_num_workers=NUM_WORKERS,
+        dataloader_prefetch_factor=PREFETCH_FACTOR if NUM_WORKERS > 0 else None,
+        dataloader_pin_memory=PIN_MEMORY and torch.cuda.is_available(),
+    )
+
+
+# -----------------------------------------------------------------------------
+# Trainer callbacks / runtime helpers
+# -----------------------------------------------------------------------------
+
+
+class ProfilerOptimizerStepCallback(TrainerCallback):
+    def __init__(self, profiler):
+        self.profiler = profiler
+
+    def on_step_end(self, args, state, control, **kwargs):
+        self.profiler.on_optimizer_step()
+        return control
+
+
+class VQAMetricsHistoryCallback(TrainerCallback):
+    def __init__(self):
+        self.train_losses: list[float] = []
+        self.eval_losses: list[float] = []
+        self.step_times: list[float] = []
+        self._t0 = 0.0
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        self._t0 = time.time()
+        return control
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and "loss" in logs:
+            self.train_losses.append(float(logs["loss"]))
+            self.step_times.append(time.time() - self._t0)
+        return control
+
+    def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+        if metrics and "eval_loss" in metrics:
+            self.eval_losses.append(float(metrics["eval_loss"]))
+        return control
+
+
+def reset_vram_tracking() -> str:
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
+        return "cuda"
+    return "none"
+
+
+def peak_vram_mb(backend: str) -> Optional[float]:
+    if backend != "cuda":
+        return None
+    return float(torch.cuda.max_memory_allocated()) / (1024.0 ** 2)
+
+
+def run_training(
+    *,
+    model,
+    optimizer,
+    opt_name: str,
+    train_dataset,
+    eval_dataset,
+    collator,
+    profiler,
+    run_dir,
+) -> dict:
+    training_args = build_training_args(opt_name, str(run_dir / f"trainer_{opt_name}"))
+    is_second_order = opt_name in {"saber", "kfac", "ekfac", "shampoo"}
+    optimizers = (optimizer, None) if is_second_order else (None, None)
+    if not is_second_order:
+        training_args.optim = "adamw_torch"
+
+    history_cb = VQAMetricsHistoryCallback()
+    trainer = Trainer(
+        model=model,
+        args=training_args,
+        train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
+        data_collator=collator,
+        callbacks=[history_cb, ProfilerOptimizerStepCallback(profiler)],
+        optimizers=optimizers,
+    )
+
+    if not is_second_order and trainer.optimizer is None:
+        trainer.create_optimizer()
+
+    active_opt = optimizer if is_second_order else trainer.optimizer
+    if active_opt is not None:
+        profiler.attach_optimizer(active_opt)
+
+    vram_backend = reset_vram_tracking()
+    t0 = time.time()
+    train_out = trainer.train()
+    eval_result = trainer.evaluate()
+    total_time = time.time() - t0
+
+    diag_summary = summarize_optimizer_diagnostics(active_opt)
+    return {
+        "train_losses": history_cb.train_losses,
+        "eval_losses": history_cb.eval_losses,
+        "step_times": history_cb.step_times,
+        "train_loss": getattr(train_out, "training_loss", None),
+        "eval_loss": eval_result.get("eval_loss"),
         "total_time": total_time,
-        "final_val_acc": val_accs[-1] if val_accs else 0.0,
-        "final_val_loss": val_losses[-1] if val_losses else 0.0,
+        "peak_vram_mb": peak_vram_mb(vram_backend),
+        "vram_backend": vram_backend,
         "diagnostics_count": diag_summary["diagnostics_count"],
         "mean_kappa": diag_summary["mean_kappa"],
         "mean_k_star": diag_summary["mean_k_star"],
@@ -320,142 +536,149 @@ def run_training(model, train_loader, val_loader, optimizer, device, profiler):
     }
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# PLOTTING
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# -----------------------------------------------------------------------------
+# Entry point
+# -----------------------------------------------------------------------------
 
-
-
-
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# MAIN
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 def main():
-    args = parse_runtime_args_with_profiler("VQA model training")
+    args = parse_runtime_args_with_profiler("VQAv2 fine-tuning with PaliGemma")
     run_dir = prepare_run_dir("vqa")
     print(f"Run directory: {run_dir}")
 
-    global SAVE_PLOT, SAVE_METRICS
-    SAVE_PLOT = str(run_dir / "vqa_adamw_baseline.png")
-    SAVE_METRICS = str(run_dir / "vqa_adamw_metrics.json")
+    metrics_path = run_dir / "metrics.json"
+    plot_path = run_dir / "vqa_optimizer_comparison.png"
 
     torch.manual_seed(SEED)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(SEED)
+        torch.backends.cuda.matmul.allow_tf32 = True
 
-    if DEVICE == "auto":
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(DEVICE)
-    print(f"Device: {device}")
+    print(f"Loading {TRAIN_REPO} ...")
+    raw = load_dataset(TRAIN_REPO, split="train")
+    split = raw.train_test_split(test_size=VAL_RATIO, seed=SEED)
+    raw_train = split["train"]
+    raw_val = split["test"]
 
-    # â”€â”€ Load dataset â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    train_split = resolve_subset_split("train", MAX_TRAIN_SAMPLES)
-    val_split = resolve_subset_split("validation", MAX_VAL_SAMPLES)
-    print(
-        f"Loading VQAv2 dataset slices: train={train_split}, validation={val_split} "
-        "(COCO images still download on first run as needed)..."
-    )
-    raw_train = load_dataset("Graphcore/vqa", split=train_split)
-    raw_val = load_dataset("Graphcore/vqa", split=val_split)
+    if MAX_TRAIN_SAMPLES is not None:
+        raw_train = raw_train.select(range(min(MAX_TRAIN_SAMPLES, len(raw_train))))
+    if MAX_VAL_SAMPLES is not None:
+        raw_val = raw_val.select(range(min(MAX_VAL_SAMPLES, len(raw_val))))
 
-    print(f"Train samples: {len(raw_train)}, Val samples: {len(raw_val)}")
+    print(f"Train: {len(raw_train):,} | Val: {len(raw_val):,}")
 
-    # â”€â”€ Build label mappings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    # Use train set to determine answer vocabulary
-    id2label, label2id = build_label_mappings(raw_train)
-    num_labels = len(id2label)
-    print(f"Number of answer classes: {num_labels}")
+    map_kwargs = dict(desc="Formatting VQAv2")
+    if MAP_NUM_PROC > 1:
+        map_kwargs["num_proc"] = MAP_NUM_PROC
 
-    # â”€â”€ Load processor and model â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    print(f"Loading processor and model from {MODEL_CHECKPOINT}...")
-    processor = ViltProcessor.from_pretrained(MODEL_CHECKPOINT)
+    train_ds = raw_train.map(format_vqav2_fatima, **map_kwargs)
+    eval_ds = raw_val.map(format_vqav2_fatima, **map_kwargs)
 
-    model = ViltForQuestionAnswering.from_pretrained(
-        MODEL_CHECKPOINT,
-        num_labels=num_labels,
-        id2label=id2label,
-        label2id=label2id,
-    )
-    model = model.to(device)
+    processor = AutoProcessor.from_pretrained(MODEL_NAME)
+    collator = VQACollator(processor, max_length=MAX_LENGTH)
 
-    param_count = sum(p.numel() for p in model.parameters())
-    trainable_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"Parameters: {param_count:,} total, {trainable_count:,} trainable")
+    results = {}
+    for opt_name in OPTIMIZERS_TO_RUN:
+        print(f"\n{'=' * 60}")
+        print(f"  Optimizer: {opt_name.upper()}")
+        print(f"{'=' * 60}")
 
-    # â”€â”€ Build datasets and loaders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    print("Building datasets...")
-    train_dataset = VQADataset(raw_train, processor, id2label, label2id)
-    val_dataset = VQADataset(raw_val, processor, id2label, label2id)
+        torch.manual_seed(SEED)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(SEED)
 
-    loader_kw = dict(
-        collate_fn=collate_fn,
-        num_workers=NUM_WORKERS,
-        pin_memory=PIN_MEMORY and device.type == "cuda",
-    )
-    if NUM_WORKERS > 0:
-        loader_kw["prefetch_factor"] = PREFETCH_FACTOR
+        model = build_lora_model()
+        optimizer, hp, coverage_summary = build_optimizer(model, opt_name)
 
-    train_loader = DataLoader(
-        train_dataset, batch_size=BATCH_SIZE, shuffle=True, drop_last=True, **loader_kw
-    )
-    val_loader = DataLoader(
-        val_dataset, batch_size=EVAL_BATCH_SIZE, shuffle=False, **loader_kw
-    )
+        print("  Hyperparams:")
+        for key, value in sorted(hp.items()):
+            print(f"    {key}: {value}")
+        print(f"    {format_saber_coverage(coverage_summary)}")
 
-    # â”€â”€ Build optimizer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+        profile_this = args.enable_profiler and should_profile_optimizer(
+            opt_name, args.profile_optimizer_names
+        )
+        profiler = create_profiler_session(
+            enabled=profile_this,
+            device=torch.device("cuda" if torch.cuda.is_available() else "cpu"),
+            run_dir=run_dir,
+            label=opt_name,
+            config_path=args.profiler_config,
+        )
 
-    profile_this_run = args.enable_profiler and should_profile_optimizer("adamw", args.profile_optimizer_names)
-    profiler = create_profiler_session(
-        enabled=profile_this_run,
-        device=device,
-        run_dir=run_dir,
-        label="adamw",
-        config_path=args.profiler_config,
-    )
-    profiler.attach_optimizer(optimizer)
+        metrics = run_training(
+            model=model,
+            optimizer=optimizer,
+            opt_name=opt_name,
+            train_dataset=train_ds,
+            eval_dataset=eval_ds,
+            collator=collator,
+            profiler=profiler,
+            run_dir=run_dir,
+        )
+        profiler.finalize()
 
-    print(f"\n{'=' * 60}")
-    print(f"  Optimizer: AdamW (lr={LR}, wd={WEIGHT_DECAY})")
-    print(f"  Epochs: {EPOCHS}, Batch: {BATCH_SIZE}, AMP: {MIXED_PRECISION}")
-    print(f"{'=' * 60}\n")
+        metrics["coverage"] = coverage_summary
+        results[opt_name] = metrics
 
-    # â”€â”€ Train â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    metrics = run_training(model, train_loader, val_loader, optimizer, device, profiler)
-    profiler.finalize()
+        vram_suffix = (
+            f" | Peak VRAM {metrics['peak_vram_mb']:.1f} MB"
+            if metrics["peak_vram_mb"] is not None
+            else ""
+        )
+        eval_loss = metrics["eval_loss"]
+        eval_loss_str = f"{eval_loss:.4f}" if eval_loss is not None else "n/a"
+        train_loss = metrics["train_loss"]
+        train_loss_str = f"{train_loss:.4f}" if train_loss is not None else "n/a"
+        print(
+            f"\n[{opt_name}] TrainLoss {train_loss_str} | "
+            f"EvalLoss {eval_loss_str} | Time {metrics['total_time']:.1f}s{vram_suffix}"
+        )
+        print(f"    {format_optimizer_diagnostics(metrics)}")
+        print(f"    {format_saber_coverage(coverage_summary)}")
 
-    # â”€â”€ Report â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    print(f"\n{'=' * 60}")
-    print(f"  Final Val Acc: {metrics['final_val_acc']:.2f}%")
-    print(f"  Final Val Loss: {metrics['final_val_loss']:.4f}")
-    print(f"  Total Time: {metrics['total_time']:.1f}s")
-    print(f"{'=' * 60}")
+        del model
+        if optimizer is not None:
+            del optimizer
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    print(f"\n{'=' * 70}")
+    print(f"  {'Opt':<10} {'TrainLoss':>10} {'EvalLoss':>10} {'Time':>10}")
+    print(f"  {'-' * 10} {'-' * 10} {'-' * 10} {'-' * 10}")
+    for name, metrics in results.items():
+        train_loss = metrics["train_loss"]
+        eval_loss = metrics["eval_loss"]
+        train_loss_str = f"{train_loss:>9.4f}" if train_loss is not None else f"{'n/a':>10}"
+        eval_loss_str = f"{eval_loss:>9.4f}" if eval_loss is not None else f"{'n/a':>10}"
+        print(
+            f"  {name:<10} {train_loss_str} {eval_loss_str} {metrics['total_time']:>9.1f}s"
+        )
+        if metrics["peak_vram_mb"] is not None:
+            print(f"    Peak VRAM: {metrics['peak_vram_mb']:.1f} MB")
+        print(f"    {format_optimizer_diagnostics(metrics)}")
+        print(f"    {format_saber_coverage(metrics['coverage'])}")
+    print(f"{'=' * 70}")
 
     plot_two_panel_metrics(
-        {"AdamW": metrics},
-        save_plot=SAVE_PLOT,
-        suptitle="VQAv2: ViLT Fine-tuning (AdamW Baseline)",
+        results,
+        save_plot=str(plot_path),
+        suptitle="VQAv2: PaliGemma Optimizer Comparison",
         left_metric="train_losses",
         left_title="Training Loss",
-        left_xlabel="Log Step",
-        left_ylabel="BCE Loss",
-        right_metric="val_accs",
-        right_title="Validation Accuracy (Top-1)",
+        left_xlabel="Log step index",
+        left_ylabel="Cross-Entropy Loss",
+        right_metric="eval_losses",
+        right_title="Validation Loss",
         right_xlabel="Epoch",
-        right_ylabel="Accuracy (%)",
-        optimizer_colors={"AdamW": "#3498DB"},
+        right_ylabel="Cross-Entropy Loss",
+        optimizer_colors=OPTIMIZER_COLORS,
     )
 
-    # Save metrics
-    with open(SAVE_METRICS, "w") as f:
-        json.dump(metrics, f, indent=2)
-    print(f"Metrics saved -> {SAVE_METRICS}")
+    with open(metrics_path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2)
+    print(f"Metrics saved -> {metrics_path}")
 
 
 if __name__ == "__main__":
     main()
-
-
