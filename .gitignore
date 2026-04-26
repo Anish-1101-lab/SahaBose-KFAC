@@ -3,7 +3,9 @@ venv/
 env/
 .venv/
 
-src/reports/    
+src/reports/
+setup.sh
+setup_and_test.sh
 
 # Python
 __pycache__/
