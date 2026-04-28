@@ -1,6 +1,6 @@
 """
 Comparative fine-tuning of Gemma-2-9b on AG News (sh0416/ag_news) using LoRA.
-Compares: AdamW, SGD, Vanilla KFAC, and SABER-KFAC.
+Compares: AdamW, SGD, Vanilla KFAC, SABER-KFAC, EKFAC, and Shampoo.
 Metrics: Accuracy, Eval Loss, Train Loss.
 Diagnostics (for KFAC/Saber): Max LogDet, Mean Condition Number, Mean Condensation (k*), Mean Effective Rank.
 """
@@ -826,7 +826,7 @@ class Args:
     lora_dropout    = 0.05
     output_dir      = "./ag_news_lora_eval"
     seed            = 42
-    optimizers      = ["adamw", "sgd", "vanilla", "saber"]
+    optimizers      = ["adamw", "sgd", "vanilla", "saber", "ekfac", "shampoo"]
     use_wandb       = False
     wandb_project   = "saber-kfac-ag-news"
 
@@ -946,6 +946,29 @@ def get_optimizer(opt_name, model, args):
         return None
     elif opt_name.lower() == "sgd":
         return None
+    elif opt_name.lower() == "shampoo":
+        from saber.shampoo import Shampoo
+
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+        return Shampoo(
+            trainable_params,
+            lr=args.learning_rate,
+            momentum=0.9,
+            update_freq=50,
+            max_full_factor_dim=1024,
+        )
+    elif opt_name.lower() == "ekfac":
+        from saber.ekfac import EKFAC
+
+        return EKFAC(
+            model,
+            lr=args.learning_rate,
+            momentum=0.9,
+            update_freq=50,
+            epsilon=1e-4,
+            max_full_factor_dim=1024,
+            trainable_only=True,
+        )
     elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
         # Vanilla KFAC: standard inversion, no Saha annealing, no Bose condensation
         return SaberKFAC(
@@ -1001,7 +1024,12 @@ def aggregate_diagnostics(opt):
     Prefers annealed factors; falls back to raw.
     Also prints a sample of factor_type keys for debugging.
     """
-    diagnostics = {}
+    diagnostics = {
+        "max_logdet": 0.0,
+        "mean_kappa": 0.0,
+        "mean_kstar": 0.0,
+        "mean_reff": 0.0,
+    }
 
     if opt is None or not hasattr(opt, "diagnostics_history"):
         return diagnostics
@@ -1030,7 +1058,7 @@ def aggregate_diagnostics(opt):
 
     diagnostics["max_logdet"] = max(d["log_det"] for d in factors)
     diagnostics["mean_kappa"] = sum(d["kappa"] for d in factors) / len(factors)
-    diagnostics["mean_condensation"] = sum(d["k_star"] for d in factors) / len(factors)
+    diagnostics["mean_kstar"] = sum(d["k_star"] for d in factors) / len(factors)
     diagnostics["mean_reff"] = sum(d["reff"] for d in factors) / len(factors)
 
     return diagnostics
@@ -1196,7 +1224,7 @@ def main():
         print(
             f"{opt:<15} | {r['accuracy']:<8.4f} | {r['eval_loss']:<10.4f} | {r['train_loss']:<10.4f} | "
             f"{d.get('max_logdet', 0):<10.2f} | {d.get('mean_kappa', 0):<10.2f} | "
-            f"{d.get('mean_condensation', 0):<8.2f} | {d.get('mean_reff', 0):<10.2f} | "
+            f"{d.get('mean_kstar', 0):<8.2f} | {d.get('mean_reff', 0):<10.2f} | "
             f"{r['time']:<10.1f}"
         )
     print("=" * 110)

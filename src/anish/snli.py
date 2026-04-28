@@ -981,9 +981,9 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
         use_cpu=use_cpu,
         bf16=bf16,
     )
-    if opt_name == "AdamW":
+    if opt_name.lower() == "adamw":
         training_args.optim = "adamw_torch"
-    elif opt_name == "SGD":
+    elif opt_name.lower() == "sgd":
         training_args.optim = "sgd"
         
     mem_cb = MemoryTrackingCallback()
