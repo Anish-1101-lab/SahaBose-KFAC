@@ -4,7 +4,8 @@
       "WebFetch(domain:github.com)",
       "Bash(grep:*)",
       "Bash(find:*)",
-      "Bash(python:*)"
+      "Bash(python:*)",
+      "Bash(set PYTHONIOENCODING=utf-8)"
     ]
   }
 }
