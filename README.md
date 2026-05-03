@@ -1,6 +1,6 @@
-# SABER-KFAC
+# Saha-Bose KFAC
 
-Second-order optimizer research codebase. Benchmarks SABER-KFAC (Saha-Annealed Block-diagonal Eigendecomposed Reconstruction) against K-FAC, Shampoo, AdamW, and SGD across a range of vision, language, and multimodal tasks.
+Second-order optimizer research codebase. Benchmarks Saha-Bose KFAC against K-FAC, Shampoo, AdamW, and SGD across a range of vision, language, and multimodal tasks.
 
 ## Quick Start
 
@@ -24,7 +24,6 @@ All commands run from repository root. Config knobs (batch size, learning rates,
 |---|------|-------|---------|------------|--------|
 | 1 | Image classification | Small CNN | MNIST | SABER | `src/train_mnist.py` |
 | 2 | Image classification | ResNet-20 | CIFAR-10 | SGD · Adam · Shampoo · EKFAC · SABER | `src/train_cifar.py` |
-| 3 | Sequence memory | RNN | Synthetic | SGD · Adam · KFAC · SABER-KFAC | `src/train_rnns.py` |
 | 4 | LM pre-training | GPT | FineWeb-Edu | AdamW · KFAC · SABER | `src/train_transformer.py` |
 | 5 | Text classification | BERT / RoBERTa + LoRA | SST-2 | AdamW · SABER | `src/train_text_classification.py` |
 | 6 | Text classification | LLaMA-3.2 | SST-2 | AdamW · SABER | `src/train_text_classification_llama.py` |
@@ -44,9 +43,6 @@ python src/train_mnist.py
 
 # CIFAR-10 (--optimizer: SGD | Adam | Shampoo | EKFAC | SABER-Standard)
 python src/train_cifar.py --optimizer SABER-Standard --epochs 5 --batch-size 64
-
-# RNN copy-memory (--optimizer: SGD | Adam | KFAC | SABER-KFAC)
-python src/train_rnns.py --optimizer SABER-KFAC --epochs 5 --steps-per-epoch 100
 
 # GPT on FineWeb (--optimizer: adamw | kfac | saber)
 python src/train_transformer.py --optimizer saber --max-steps 500 --batch-size 8 --device cuda
@@ -147,7 +143,7 @@ Profiler outputs land in `src/results/.../profiler/<optimizer_name>/`.
 
 ```
 SABER-KFAC/
-  saber/                  # Original SABER-KFAC family (package-style)
+  saber/                  # Original Saha-Bose KFAC family (package-style)
   src/
     train_*.py            # Experiment entrypoints (see table above)
     image_captioning_*.py # Captioning experiments
@@ -163,7 +159,7 @@ SABER-KFAC/
   plot_*.py
 ```
 
-## Using SABER-KFAC in Your Own Code
+## Using Saha-Bose KFAC in Your Own Code
 
 ```python
 from saber.optimizer import SaberKFAC
