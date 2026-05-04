@@ -1,15 +1,6 @@
-import argparse
 from collections.abc import Mapping, Sequence
 
 import matplotlib.pyplot as plt
-
-from profiler_toolbox import add_profiler_cli_args
-
-
-def parse_runtime_args_with_profiler(description: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description)
-    add_profiler_cli_args(parser)
-    return parser.parse_args()
 
 
 def plot_two_panel_metrics(

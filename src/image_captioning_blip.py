@@ -25,7 +25,6 @@ Dataset: AnyModal/flickr30k
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import time
@@ -42,11 +41,6 @@ from transformers import (
     TrainingArguments,
 )
 
-from profiler_toolbox import (
-    add_profiler_cli_args,
-    create_profiler_session,
-    should_profile_optimizer,
-)
 from run_utils import prepare_run_dir
 from saber_coverage import (
     audit_saber_coverage,
@@ -173,12 +167,6 @@ def validate_saber_coverage_blip(model) -> dict:
         fallback_name_tokens=BLIP_FALLBACK_NAME_TOKENS,
         label="BLIP SABER-KFAC/KFAC comparison",
     )
-
-
-def parse_runtime_args_with_profiler(description: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description)
-    add_profiler_cli_args(parser)
-    return parser.parse_args()
 
 
 def _mean_or_none(values):
@@ -493,7 +481,7 @@ class CaptionMetricsCallback(TrainerCallback):
     """Runs BLEU generation eval at the end of each epoch."""
 
     def __init__(
-        self, model, processor, eval_data, device, use_amp, amp_dtype, profiler
+        self, model, processor, eval_data, device, use_amp, amp_dtype
     ):
         self.model = model
         self.processor = processor
@@ -501,7 +489,6 @@ class CaptionMetricsCallback(TrainerCallback):
         self.device = device
         self.use_amp = use_amp
         self.amp_dtype = amp_dtype
-        self.profiler = profiler
 
         self.train_losses: list[float] = []
         self.step_times: list[float] = []
@@ -530,11 +517,6 @@ class CaptionMetricsCallback(TrainerCallback):
             f"BLEU-3={scores['bleu3']:.1f}  BLEU-4={scores['bleu4']:.1f}"
         )
         return control
-
-    def on_step_end(self, args, state, control, **kwargs):
-        self.profiler.on_optimizer_step()
-        return control
-
 
 def build_optimizer(model, opt_name: str):
     coverage_summary = audit_saber_coverage_blip(model)
@@ -654,7 +636,6 @@ def run_training(
     eval_data,
     optimizer,
     device,
-    profiler,
     run_dir,
     opt_name,
     coverage_summary,
@@ -720,7 +701,7 @@ def run_training(
     )
 
     metrics_cb = CaptionMetricsCallback(
-        model, processor, eval_data, device, use_amp, amp_dtype, profiler
+        model, processor, eval_data, device, use_amp, amp_dtype
     )
 
     optimizers = (optimizer, None) if is_second_order else (None, None)
@@ -740,8 +721,6 @@ def run_training(
         trainer.create_optimizer()
 
     active_opt = optimizer if is_second_order else trainer.optimizer
-    if active_opt is not None:
-        profiler.attach_optimizer(active_opt)
 
     t0 = time.time()
     train_out = trainer.train()
@@ -769,7 +748,6 @@ def run_training(
 
 
 def main():
-    args = parse_runtime_args_with_profiler("Flickr30k captioning with BLIP")
     run_dir = prepare_run_dir("flickr_captioning_blip")
     print(f"Run directory: {run_dir}")
 
@@ -831,17 +809,6 @@ def main():
             print(f"    {key}: {value}")
         print(f"    {format_saber_coverage(coverage_summary)}")
 
-        profile_this = args.enable_profiler and should_profile_optimizer(
-            opt_name, args.profile_optimizer_names
-        )
-        profiler = create_profiler_session(
-            enabled=profile_this,
-            device=device,
-            run_dir=run_dir,
-            label=opt_name,
-            config_path=args.profiler_config,
-        )
-
         metrics = run_training(
             model,
             processor,
@@ -849,12 +816,10 @@ def main():
             eval_data,
             optimizer,
             device,
-            profiler,
             run_dir,
             opt_name,
             coverage_summary,
         )
-        profiler.finalize()
         results[opt_name] = metrics
 
         print(
