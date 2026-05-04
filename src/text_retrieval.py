@@ -4,10 +4,10 @@ Tracks train_loss, I2T/T2I Recall@1, and optimizer diagnostics (Max LogDet, Mean
 Follows the same reporting pattern as ag_news.py / snli.py / squad.py.
 """
 import copy
+import gc
 import inspect
 import os
 import sys
-import gc
 import time
 
 import torch

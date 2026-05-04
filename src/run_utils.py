@@ -1,3 +1,13 @@
+"""
+Run-directory and console-logging utilities for SABER-KFAC experiments.
+
+enable_console_log  : tees both stdout and stderr to a log file inside a run
+                      directory so the full console output is always persisted.
+prepare_run_dir     : creates a timestamped run directory under ``src/results/``
+                      and activates console logging automatically.
+save_json           : writes a dict to a JSON file, creating parent dirs if needed.
+"""
+
 import json
 import sys
 from atexit import register as register_atexit

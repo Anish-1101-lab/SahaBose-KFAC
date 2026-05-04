@@ -1,4 +1,17 @@
-﻿import importlib.util
+﻿"""
+Loader for the SABER-KFAC optimizer module.
+
+saber-kfac.py has a hyphen in its filename, making it unimportable via a normal
+``import`` statement.  This module uses ``importlib.util`` to load it by file
+path and registers it in ``sys.modules`` so it is only executed once per process.
+
+Usage::
+
+    from saber_optim_loader import load_saber_kfac
+    SaberKFAC = load_saber_kfac()
+"""
+
+import importlib.util
 import sys
 from pathlib import Path
 

@@ -9,16 +9,13 @@ Loads SABER-KFAC from the shared optimizer implementation under src/saber-optim.
 """
 
 import argparse
+import gc
+import math
 import os
 import sys
 import time
-import gc
-import math
 
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import torch.optim as optim
 
 from datasets import load_dataset
 from peft import LoraConfig, get_peft_model, TaskType

@@ -30,11 +30,13 @@ from transformers import (
     TrainingArguments,
 )
 
-# Add src/ to path so the local `optims` package is importable
+# Add the project root to sys.path so the local `optims` package (under src/)
+# is importable when this script is run from outside the src/ directory.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 # ==============================================================================
 # SABER-KFAC EMBEDDED IMPLEMENTATION
+# (standalone copy kept here so ag_news.py can be run without the shared loader)
 # ==============================================================================
 
 

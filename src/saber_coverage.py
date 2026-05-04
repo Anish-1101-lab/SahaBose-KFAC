@@ -1,3 +1,15 @@
+"""
+Layer-coverage audit for the SABER-KFAC optimizer.
+
+Provides three public helpers that report how many of a model's trainable
+parameters will receive full Kronecker preconditioning vs. the momentum fallback:
+
+audit_saber_coverage    : returns a detailed coverage breakdown dict.
+validate_saber_coverage : like audit, but raises ValueError if any parameters
+                          are neither preconditioned nor explicitly allowlisted.
+format_saber_coverage   : formats a coverage dict as a human-readable one-liner.
+"""
+
 from __future__ import annotations
 
 from typing import Iterable

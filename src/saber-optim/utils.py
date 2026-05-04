@@ -1,3 +1,12 @@
+"""
+Shared utilities for the SABER-KFAC optimizer.
+
+SahaScheduler : cosine warmup schedule for the Saha annealing exponent alpha.
+KFACUtils     : static helpers for layer-type detection, Kronecker factor
+                extraction (linear, conv2d, layernorm, embedding, RNN, MHA,
+                positional embedding), and covariance computation.
+"""
+
 import math
 
 import torch

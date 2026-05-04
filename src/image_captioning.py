@@ -8,13 +8,14 @@ Note: PEFT LoRA is not used here because BLIP's custom seq2seq architecture (fus
 encoder + BERT text decoder) is incompatible with PeftModelForSeq2SeqLM's forward injection.
 Full fine-tuning is feasible at ~224M params.
 """
+import gc
 import os
 import sys
-
-# Redirect HF cache to local disk to avoid NFS stale file handle errors on /workspace
-os.environ["HF_HOME"] = "/tmp/hf_home"
-import gc
 import time
+
+# Must be set before any HuggingFace library is imported to redirect the cache
+# away from NFS mounts (avoids stale file handle errors on remote workspaces).
+os.environ["HF_HOME"] = "/tmp/hf_home"
 
 import torch
 from datasets import load_dataset

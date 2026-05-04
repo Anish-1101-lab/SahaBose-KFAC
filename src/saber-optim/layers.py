@@ -1,3 +1,13 @@
+"""
+Per-layer gradient preconditioning helpers for the SABER-KFAC optimizer.
+
+Each public function takes a raw parameter gradient and one or both inverse
+Kronecker factors (full matrix or diagonal) and returns the preconditioned
+gradient in the same shape.  The helpers cover all layer types supported by
+SaberKFAC: dense linear/conv, embedding, positional embedding, LayerNorm,
+multi-head attention (packed in_proj), and RNN input-hidden weights.
+"""
+
 import torch
 
 

@@ -464,7 +464,6 @@ class SaberKFAC(optim.Optimizer):
         self._apply_momentum_update(param, grad, group)
         updated_params.add(pid)
 
-
     def summarize_diagnostics(self):
         """Summarize the collected spectral diagnostics across the run.
 

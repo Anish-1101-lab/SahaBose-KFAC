@@ -1,3 +1,13 @@
+"""
+Shared plotting utilities for SABER-KFAC training scripts.
+
+plot_two_panel_metrics : renders a side-by-side figure with two metrics (e.g.
+                         train loss on the left, eval accuracy on the right)
+                         across multiple optimizers and saves it to disk.
+"""
+
+from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 
 import matplotlib.pyplot as plt

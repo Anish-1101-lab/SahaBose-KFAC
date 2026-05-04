@@ -1,4 +1,14 @@
-﻿import math
+﻿"""
+Spectral operators for the SABER-KFAC optimizer.
+
+saha_operator  : raises eigenvalues to a warmup-annealed power, compressing the
+                 curvature spectrum during early training steps.
+bose_operator  : splits the shaped spectrum into a signal head (individually
+                 inverted) and a noise tail (collapsed to a single damped weight).
+get_lambdas    : standalone cosine warmup schedule helper used by diagnostics.
+"""
+
+import math
 
 import torch
 
