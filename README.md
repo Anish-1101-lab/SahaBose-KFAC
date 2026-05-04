@@ -201,7 +201,6 @@ See [QUICKSTART.md](QUICKSTART.md) for a more detailed walkthrough including key
 | Image captioning | Qwen2-VL | Flickr30k | `src/image_captioning_qwen.py` | Supported |
 | Image captioning | PaliGemma + LoRA | COCO 2014 | `src/coco_image_captioning.py` | Supported |
 | Image-text retrieval | SigLIP | Flickr30k | `src/train_text_retrieval_siglip.py` | Supported |
-| NLI / text classification / QA | Gemma + LoRA | SNLI, AG News, SQuAD | `src/anish/*.py` | Supported |
 
 ---
 
@@ -245,11 +244,6 @@ SABER-KFAC/
     image_captioning_qwen.py
     coco_image_captioning.py
     train_text_retrieval_siglip.py
-    anish/
-      ag_news.py
-      snli.py
-      squad.py
-      plot_utils.py
 ```
 
 ### Core Optimizer Path
