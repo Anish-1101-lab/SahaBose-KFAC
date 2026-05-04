@@ -6,6 +6,7 @@ env/
 src/reports/
 setup.sh
 setup_and_test.sh
+paper-plots/
 
 # Python
 __pycache__/
@@ -45,3 +46,14 @@ strings.txt
 
 # Generated plots (optional - remove if you want to track them)
 # *.png
+
+# Experiment outputs
+src/results/
+spectral_comparison.png
+
+# Secrets
+src/.env
+.env
+
+# Jupyter editor artifacts
+.ipynb_checkpoints/
