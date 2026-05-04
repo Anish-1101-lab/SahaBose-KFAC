@@ -885,7 +885,7 @@ def get_optimizer(opt_name, model, args):
     elif opt_name == "SGD":
         return None
     elif opt_name == "Shampoo":
-        from saber.shampoo import Shampoo
+        from optims import Shampoo
         trainable_params = [p for p in model.parameters() if p.requires_grad]
         return Shampoo(
             trainable_params, 
@@ -895,7 +895,7 @@ def get_optimizer(opt_name, model, args):
             max_full_factor_dim=1024
         )
     elif opt_name == "EKFAC":
-        from saber.ekfac import EKFAC
+        from optims import EKFAC
         return EKFAC(
             model,
             lr=args.learning_rate,

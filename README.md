@@ -1,76 +1,98 @@
-# Saha-Bose KFAC
+# SABER-KFAC
 
-Second-order optimizer research codebase. Benchmarks Saha-Bose KFAC against K-FAC, Shampoo, AdamW, and SGD across a range of vision, language, and multimodal tasks.
+Second-order optimizer research codebase. Benchmarks SABER-KFAC (Saha-Bose spectral shaping applied to K-FAC) against EKFAC, Shampoo, K-FAC, and AdamW on multimodal captioning and retrieval tasks.
 
 ## Quick Start
 
 ```bash
-# 1. Install
-python -m venv .venv && source .venv/bin/activate   # or .venv\Scripts\Activate.ps1 on Windows
+# Install
+python -m venv .venv
+source .venv/bin/activate          # Linux / macOS
+# .venv\Scripts\Activate.ps1       # Windows PowerShell
 pip install -r requirements.txt
 
-# 2. Run the fastest experiment (CPU, small dataset, ~1 min)
-python src/train_mnist.py
+# Run image captioning (downloads Flickr30k + BLIP on first run)
+python src/image_captioning_blip.py
 
-# 3. Run a controlled comparison (CIFAR-10, pick optimizer)
-python src/train_cifar.py --optimizer SABER-Standard --epochs 5
+# Run the test suite
+pytest src/saber-optim/tests -v
 ```
 
 ## Experiments
 
-All commands run from repository root. Config knobs (batch size, learning rates, dataset size) are hardcoded near the top of each script — edit them directly before running.
+Config knobs (batch size, learning rates, dataset size) are hardcoded near the top of each script — edit them directly before running.
 
-| # | Task | Model | Dataset | Optimizers | Script |
-|---|------|-------|---------|------------|--------|
-| 1 | Image classification | Small CNN | MNIST | SABER | `src/train_mnist.py` |
-| 2 | Image classification | ResNet-20 | CIFAR-10 | SGD · Adam · Shampoo · EKFAC · SABER | `src/train_cifar.py` |
-| 4 | LM pre-training | GPT | FineWeb-Edu | AdamW · KFAC · SABER | `src/train_transformer.py` |
-| 5 | Text classification | BERT / RoBERTa + LoRA | SST-2 | AdamW · SABER | `src/train_text_classification.py` |
-| 6 | Text classification | LLaMA-3.2 | SST-2 | AdamW · SABER | `src/train_text_classification_llama.py` |
-| 7 | NLI | LLaMA-3.2 + LoRA | SNLI | AdamW · SABER | `src/train_nli.py` |
-| 8 | Reading comprehension | LLaMA-3.2 | SQuAD | AdamW · SABER | `src/train_qa_model.py` |
-| 9 | VQA | ViLT | VQAv2 | AdamW · SABER | `src/train_vqa_model.py` |
-| 10 | Image captioning | BLIP | Flickr30k | AdamW · KFAC · Shampoo · SABER | `src/image_captioning_blip.py` |
-| 11 | Image captioning | Qwen2-VL-2B | Flickr30k | AdamW · KFAC · Shampoo · SABER | `src/image_captioning_qwen.py` |
-| 12 | Image-text retrieval | SigLIP | Flickr30k | AdamW · SABER | `src/train_text_retrieval_siglip.py` |
-| 13 | Image captioning | PaliGemma-3B + LoRA | COCO 2014 | AdamW · SABER | `src/coco_image_captioning.py` |
+| Task | Model | Dataset | Optimizers | Script |
+|------|-------|---------|------------|--------|
+| Image captioning | BLIP | Flickr30k | AdamW · KFAC · Shampoo · SABER | `src/image_captioning_blip.py` |
+| Image captioning | Qwen2-VL-2B | Flickr30k | AdamW · KFAC · Shampoo · SABER | `src/image_captioning_qwen.py` |
+| Image captioning | PaliGemma-3B + LoRA | COCO 2014 | AdamW · EKFAC · Shampoo · SABER | `src/coco_image_captioning.py` |
+| Image-text retrieval | SigLIP | Flickr30k | AdamW · EKFAC · Shampoo · SABER | `src/train_text_retrieval_siglip.py` |
+| LM pre-training (fixed budget) | GPT | custom corpus | AdamW · SABER | `src/lm_pretrain_compare/train_fixed_budget.py` |
 
 ### Run Commands
 
 ```bash
-# MNIST (CPU, fixed SABER config, ~1 min)
-python src/train_mnist.py
-
-# CIFAR-10 (--optimizer: SGD | Adam | Shampoo | EKFAC | SABER-Standard)
-python src/train_cifar.py --optimizer SABER-Standard --epochs 5 --batch-size 64
-
-# GPT on FineWeb (--optimizer: adamw | kfac | saber)
-python src/train_transformer.py --optimizer saber --max-steps 500 --batch-size 8 --device cuda
-
-# BERT/RoBERTa SST-2  (config hardcoded; edit OPTIMIZERS_TO_RUN in the file)
-python src/train_text_classification.py
-
-# LLaMA SST-2  (requires HF auth, see below)
-python src/train_text_classification_llama.py
-
-# LLaMA NLI / SQuAD
-python src/train_nli.py
-python src/train_qa_model.py
-
-# ViLT VQA  (first run downloads large COCO images)
-python src/train_vqa_model.py
-
 # BLIP image captioning on Flickr30k
 python src/image_captioning_blip.py
 
-# Qwen2-VL image captioning on Flickr30k
+# Qwen2-VL image captioning on Flickr30k  (requires qwen-vl-utils)
 python src/image_captioning_qwen.py
+
+# PaliGemma COCO captioning  (requires HF auth, see below)
+python src/coco_image_captioning.py
 
 # SigLIP image-text retrieval on Flickr30k
 python src/train_text_retrieval_siglip.py
+```
 
-# PaliGemma COCO captioning  (requires HF auth)
-python src/coco_image_captioning.py
+## Using SABER-KFAC in Your Own Code
+
+```python
+import sys
+sys.path.insert(0, "path/to/SABER-KFAC/src")
+
+from saber_optim_loader import load_saber_kfac
+SaberKFAC = load_saber_kfac()
+
+model = YourModel()
+optimizer = SaberKFAC(model, lr=1e-3, update_freq=10)
+
+for batch in loader:
+    optimizer.zero_grad()
+    loss = criterion(model(batch["x"]), batch["y"])
+    loss.backward()
+    optimizer.step()
+```
+
+The loader uses `importlib.util` because the implementation file is named `saber-kfac.py` (hyphen prevents a standard import statement). The `SaberKFAC` class is the stable public API.
+
+## Repository Layout
+
+```
+SABER-KFAC/
+  src/
+    saber-optim/              # SABER-KFAC optimizer implementation
+      saber-kfac.py           #   SaberKFAC class (main optimizer)
+      layers.py               #   per-layer gradient preconditioning
+      operators.py            #   SAHA / BOSE spectral operators
+      utils.py                #   KFACUtils, SahaScheduler
+      tests/                  #   pytest unit tests
+    optims/                   # Baseline optimizers: EKFAC, Shampoo
+    saber_optim_loader.py     # importlib loader for saber-kfac.py
+    image_captioning_blip.py
+    image_captioning_qwen.py
+    coco_image_captioning.py
+    train_text_retrieval_siglip.py
+    lm_pretrain_compare/      # Fixed-budget LM pre-training scripts
+    run_utils.py              # Shared run directory / logging utilities
+    train_script_utils.py     # Shared training helpers
+    saber_coverage.py         # Audits which layers SABER preconditions
+    profiler_toolbox.py       # Optional PyTorch profiler integration
+    anish/                    # Research sandbox (see anish/README.md)
+    results/                  # Auto-created run artifacts (gitignored)
+  requirements.txt
+  README.md
 ```
 
 ## Install
@@ -95,90 +117,26 @@ uv pip install -r requirements.txt
 **Optional extras:**
 
 ```bash
-pip install sacrebleu    # BLEU evaluation in captioning scripts
+pip install sacrebleu      # BLEU evaluation in captioning scripts
 pip install qwen-vl-utils  # required for image_captioning_qwen.py
 ```
 
-## Gated Models (LLaMA, PaliGemma)
+## Gated Models
 
-Scripts 6–8 and 13 use access-gated HuggingFace models:
-
-- `meta-llama/Llama-3.2-1B` / `3B` / `1B-Instruct`
-- `google/paligemma-3b-mix-224`
+`src/coco_image_captioning.py` uses `google/paligemma-3b-mix-224`, which requires HuggingFace access:
 
 1. Accept the model license on HuggingFace.
-2. Log in locally:
-
-```bash
-huggingface-cli login
-```
+2. Log in locally: `huggingface-cli login`
 
 ## Outputs
 
-Each script writes to a timestamped directory:
+Each script writes to a timestamped directory (gitignored):
 
 ```
 src/results/<run_name>/<YYYYMMDD_HHMMSS>/
   metrics.json
   <task>.png          # training loss + eval metric plots
-  model.pt            # optional checkpoint
-  profiler/           # optional, see below
-```
-
-## Profiler
-
-All `src/train_*.py` and captioning scripts support PyTorch profiler integration:
-
-```bash
-python src/train_cifar.py \
-  --optimizer SABER-Standard \
-  --enable-profiler \
-  --profiler-config src/profiler_config_example.json \
-  --profile-optimizer-names all   # or comma-separated names, default: saber
-```
-
-Profiler outputs land in `src/results/.../profiler/<optimizer_name>/`.
-
-## Repository Layout
-
-```
-SABER-KFAC/
-  saber/                  # Original Saha-Bose KFAC family (package-style)
-  src/
-    train_*.py            # Experiment entrypoints (see table above)
-    image_captioning_*.py # Captioning experiments
-    coco_image_captioning.py
-    saber-optim/          # Modular implementation used by src/ scripts
-      saber-kfac.py
-      tests/
-      tooling/profiler/profile_saber.py
-    results/              # Auto-created run artifacts
-  requirements.txt
-  compare_optimizers.py   # Legacy root benchmarks
-  benchmark_*.py
-  plot_*.py
-```
-
-## Using Saha-Bose KFAC in Your Own Code
-
-```python
-from saber.optimizer import SaberKFAC
-
-model = YourModel()
-optimizer = SaberKFAC(model, lr=1e-3, update_freq=10)
-
-for batch in loader:
-    optimizer.zero_grad()
-    loss = criterion(model(batch["x"]), batch["y"])
-    loss.backward()
-    optimizer.step()
-```
-
-Or load the modular version directly:
-
-```python
-from src.saber_optim_loader import load_saber_kfac
-SaberKFAC = load_saber_kfac()
+  profiler/           # optional profiler artifacts
 ```
 
 ## Tests
@@ -190,15 +148,15 @@ pytest src/saber-optim/tests/test_saber_kfac.py   # optimizer only
 
 ## Troubleshooting
 
-**Out of memory** — lower `BATCH_SIZE`, `MAX_TRAIN_SAMPLES`, or `MAX_LENGTH` in the script's config block. For `train_transformer.py`, also reduce `--batch-size` and `--max-steps`.
+**Out of memory** — lower `BATCH_SIZE`, `MAX_TRAIN_SAMPLES`, or `MAX_LENGTH` in the script's config block near the top of each file.
 
-**LLaMA 401/403** — run `huggingface-cli login` and confirm you accepted the model license.
+**ImportError on Shampoo / EKFAC** — run scripts from the repository root with `PYTHONPATH=src`, or use the run commands above which set the path implicitly.
+
+**PaliGemma 401/403** — run `huggingface-cli login` and confirm you accepted the model license.
 
 **BLEU skipped** — install `sacrebleu`: `pip install sacrebleu`.
 
-**Profiler output missing** — make sure `--enable-profiler` is set and `--profile-optimizer-names` matches your optimizer label (or use `all`).
-
-**Slow first run** — model weights and datasets are being downloaded and cached; subsequent runs are fast.
+**Slow first run** — model weights and datasets are downloaded and cached on first run; subsequent runs are fast.
 
 ## License
 

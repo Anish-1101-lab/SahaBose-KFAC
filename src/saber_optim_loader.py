@@ -18,6 +18,8 @@ def _load_module(module_name: str, file_path: Path):
 
 
 def load_saber_kfac():
+    # saber-kfac.py uses a hyphen in its name and cannot be imported with a
+    # normal import statement, so importlib.util loads it by file path instead.
     saber_optim_dir = Path(__file__).resolve().parent / "saber-optim"
     if str(saber_optim_dir) not in sys.path:
         sys.path.insert(0, str(saber_optim_dir))

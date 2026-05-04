@@ -620,7 +620,7 @@ class SiglipTrainer(Trainer):
             return self.optimizer
 
         if self.opt_name == "shampoo":
-            from saber.shampoo import Shampoo
+            from optims import Shampoo
 
             self.optimizer = Shampoo(
                 [p for p in self.model.parameters() if p.requires_grad],
@@ -634,7 +634,7 @@ class SiglipTrainer(Trainer):
             return self.optimizer
 
         if self.opt_name == "ekfac":
-            from saber.ekfac import EKFAC
+            from optims import EKFAC
 
             self.optimizer = EKFAC(
                 self.model,

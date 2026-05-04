@@ -620,7 +620,7 @@ def build_optimizer(model, opt_name: str):
         )
 
     if opt_name == "shampoo":
-        from saber.shampoo import Shampoo
+        from optims import Shampoo
 
         opt = Shampoo(
             [p for p in model.parameters() if p.requires_grad],
