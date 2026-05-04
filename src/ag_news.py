@@ -4,30 +4,31 @@ Compares: AdamW, SGD, Vanilla KFAC, SABER-KFAC, EKFAC, and Shampoo.
 Metrics: Accuracy, Eval Loss, Train Loss.
 Diagnostics (for KFAC/Saber): Max LogDet, Mean Condition Number, Mean Condensation (k*), Mean Effective Rank.
 """
+
+import gc
 import json
+import math
+import os
 import subprocess
 import sys
-import os
 import time
-import gc
-import math
+
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 from datasets import load_dataset
-from peft import LoraConfig, get_peft_model, TaskType
+from peft import LoraConfig, TaskType, get_peft_model
+from plot_utils import extract_loss_history, plot_loss_histories
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     DataCollatorForLanguageModeling,
     Trainer,
-    TrainingArguments,
     TrainerCallback,
+    TrainingArguments,
 )
-
-from plot_utils import extract_loss_history, plot_loss_histories
 
 # Add src/ to path so the local `optims` package is importable
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -57,7 +58,9 @@ class KFACUtils:
         return None
 
     @staticmethod
-    def extract_factors(layer: nn.Module, input: torch.Tensor, grad_output: torch.Tensor):
+    def extract_factors(
+        layer: nn.Module, input: torch.Tensor, grad_output: torch.Tensor
+    ):
         layer_type = KFACUtils.get_layer_type(layer)
 
         if layer_type == "linear":
@@ -125,7 +128,9 @@ class KFACUtils:
             idx_flat = indices.reshape(-1)
             g_flat = g.reshape(-1, g.shape[-1])
 
-            counts = torch.bincount(idx_flat, minlength=layer.num_embeddings).to(g_flat.dtype)
+            counts = torch.bincount(idx_flat, minlength=layer.num_embeddings).to(
+                g_flat.dtype
+            )
             total = counts.sum().clamp(min=1.0)
             freq = counts / total
             return freq, g_flat
@@ -172,7 +177,9 @@ class KFACUtils:
         return (data * data).mean(dim=0)
 
 
-def saha_operator(eigenvalues: torch.Tensor, alpha_t: float, epsilon: float = 1e-6) -> torch.Tensor:
+def saha_operator(
+    eigenvalues: torch.Tensor, alpha_t: float, epsilon: float = 1e-6
+) -> torch.Tensor:
     return (eigenvalues + epsilon).pow(alpha_t)
 
 
@@ -180,7 +187,7 @@ def bose_operator(
     eigenvalues: torch.Tensor,
     lambda_tail: float,
     mass_target: float = 0.9,
-    lambda_t: float = 0.0
+    lambda_t: float = 0.0,
 ) -> torch.Tensor:
     sorted_vals, indices = torch.sort(eigenvalues, descending=True)
     total_mass = sorted_vals.sum()
@@ -205,7 +212,9 @@ def bose_operator(
 
 
 class SahaScheduler:
-    def __init__(self, alpha_min: float = 0.3, alpha_max: float = 1.0, warmup_steps: int = 1000):
+    def __init__(
+        self, alpha_min: float = 0.3, alpha_max: float = 1.0, warmup_steps: int = 1000
+    ):
         self.alpha_min = alpha_min
         self.alpha_max = alpha_max
         self.warmup_steps = warmup_steps
@@ -268,7 +277,9 @@ class SaberKFAC(optim.Optimizer):
 
         self.enable_diagnostics = enable_diagnostics
         self.diagnostics_interval = (
-            diagnostics_interval if diagnostics_interval is not None else self.update_freq * 10
+            diagnostics_interval
+            if diagnostics_interval is not None
+            else self.update_freq * 10
         )
         self.diagnostics_print = diagnostics_print
         self.max_diagnostics_history = max_diagnostics_history
@@ -288,9 +299,8 @@ class SaberKFAC(optim.Optimizer):
         if layer_type == "mha":
             in_proj_weight = getattr(module, "in_proj_weight", None)
             in_proj_bias = getattr(module, "in_proj_bias", None)
-            return (
-                (in_proj_weight is not None and in_proj_weight.requires_grad)
-                or (in_proj_bias is not None and in_proj_bias.requires_grad)
+            return (in_proj_weight is not None and in_proj_weight.requires_grad) or (
+                in_proj_bias is not None and in_proj_bias.requires_grad
             )
 
         if layer_type == "rnn":
@@ -304,9 +314,8 @@ class SaberKFAC(optim.Optimizer):
 
         weight = getattr(module, "weight", None)
         bias = getattr(module, "bias", None)
-        return (
-            (weight is not None and weight.requires_grad)
-            or (bias is not None and bias.requires_grad)
+        return (weight is not None and weight.requires_grad) or (
+            bias is not None and bias.requires_grad
         )
 
     def _register_hooks(self):
@@ -314,7 +323,9 @@ class SaberKFAC(optim.Optimizer):
             layer_type = KFACUtils.get_layer_type(module)
             if layer_type is None:
                 continue
-            if self.trainable_only and not self._module_has_trainable_params(module, layer_type):
+            if self.trainable_only and not self._module_has_trainable_params(
+                module, layer_type
+            ):
                 continue
 
             self.modules.append(module)
@@ -340,7 +351,9 @@ class SaberKFAC(optim.Optimizer):
     def _save_grad_output(self, module, grad_input, grad_output):
         if module in self.module_states:
             self.module_states[module]["last_grad_output"] = (
-                grad_output[0].detach() if isinstance(grad_output, tuple) else grad_output.detach()
+                grad_output[0].detach()
+                if isinstance(grad_output, tuple)
+                else grad_output.detach()
             )
 
     def _ema_update(self, old_factor, new_factor, decay=0.95):
@@ -425,7 +438,9 @@ class SaberKFAC(optim.Optimizer):
             and self.steps % self.diagnostics_interval == 0
         )
 
-    def _compute_diagnostics(self, evals, lambda_t, assume_sorted=False, layer_idx=None, factor_type=None):
+    def _compute_diagnostics(
+        self, evals, lambda_t, assume_sorted=False, layer_idx=None, factor_type=None
+    ):
         if not self._should_collect_diagnostics():
             return None
 
@@ -450,7 +465,9 @@ class SaberKFAC(optim.Optimizer):
         k_star = int((cumulative < 0.90).sum().item()) + 1
 
         prev_logdet = self._prev_logdet.get((layer_idx, factor_type), None)
-        logdet_delta = float(log_det_t.item()) - prev_logdet if prev_logdet is not None else 0.0
+        logdet_delta = (
+            float(log_det_t.item()) - prev_logdet if prev_logdet is not None else 0.0
+        )
         self._prev_logdet[(layer_idx, factor_type)] = float(log_det_t.item())
 
         diagnostics = {
@@ -472,21 +489,24 @@ class SaberKFAC(optim.Optimizer):
 
         try:
             import wandb
+
             if wandb.run is not None:
                 prefix = f"saber_v3"
                 if layer_idx is not None:
                     prefix += f"/layer_{layer_idx}"
                 if factor_type is not None:
                     prefix += f"/{factor_type}"
-                wandb.log({
-                    f"{prefix}/kappa": diagnostics["kappa"],
-                    f"{prefix}/log_det": diagnostics["log_det"],
-                    f"{prefix}/log_det_delta": diagnostics["log_det_delta"],
-                    f"{prefix}/reff": diagnostics["reff"],
-                    f"{prefix}/k_star": diagnostics["k_star"],
-                    f"{prefix}/trace": diagnostics["trace"],
-                    "step": self.steps,
-                })
+                wandb.log(
+                    {
+                        f"{prefix}/kappa": diagnostics["kappa"],
+                        f"{prefix}/log_det": diagnostics["log_det"],
+                        f"{prefix}/log_det_delta": diagnostics["log_det_delta"],
+                        f"{prefix}/reff": diagnostics["reff"],
+                        f"{prefix}/k_star": diagnostics["k_star"],
+                        f"{prefix}/trace": diagnostics["trace"],
+                        "step": self.steps,
+                    }
+                )
         except ImportError:
             pass
 
@@ -504,20 +524,22 @@ class SaberKFAC(optim.Optimizer):
         evals = factor.float().clamp(min=1e-8)
 
         self._compute_diagnostics(
-            evals, group["damping"],
+            evals,
+            group["damping"],
             assume_sorted=False,
             layer_idx=layer_idx,
-            factor_type=f"{factor_type}_raw"
+            factor_type=f"{factor_type}_raw",
         )
 
         alpha_t = self.scheduler.get_alpha(self.steps)
         evals_annealed = saha_operator(evals, alpha_t)
 
         self._compute_diagnostics(
-            evals_annealed, group["damping"],
+            evals_annealed,
+            group["damping"],
             assume_sorted=False,
             layer_idx=layer_idx,
-            factor_type=f"{factor_type}_annealed"
+            factor_type=f"{factor_type}_annealed",
         )
 
         if self.enable_bose:
@@ -547,7 +569,11 @@ class SaberKFAC(optim.Optimizer):
                 evals, evecs = torch.linalg.eigh(factor_fp32)
             except Exception as err:
                 msg = str(err).lower()
-                if ("not implemented" not in msg) and ("linalg_eigh" not in msg) and ("out of memory" not in msg):
+                if (
+                    ("not implemented" not in msg)
+                    and ("linalg_eigh" not in msg)
+                    and ("out of memory" not in msg)
+                ):
                     raise
                 evals_cpu, evecs_cpu = torch.linalg.eigh(factor_fp32.detach().cpu())
                 evals = evals_cpu.to(factor_fp32.device)
@@ -555,10 +581,11 @@ class SaberKFAC(optim.Optimizer):
 
             evals = evals.clamp(min=1e-8)
             self._compute_diagnostics(
-                evals, group["damping"],
+                evals,
+                group["damping"],
                 assume_sorted=True,
                 layer_idx=layer_idx,
-                factor_type=f"{factor_type}_raw"
+                factor_type=f"{factor_type}_raw",
             )
 
             if (
@@ -578,10 +605,11 @@ class SaberKFAC(optim.Optimizer):
         evals_annealed = saha_operator(evals, alpha_t)
 
         self._compute_diagnostics(
-            evals_annealed, group["damping"],
+            evals_annealed,
+            group["damping"],
             assume_sorted=True,
             layer_idx=layer_idx,
-            factor_type=f"{factor_type}_annealed"
+            factor_type=f"{factor_type}_annealed",
         )
 
         if self.enable_bose:
@@ -603,7 +631,9 @@ class SaberKFAC(optim.Optimizer):
             return grad
 
         grad_dtype = grad.dtype
-        grad_work = grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
+        grad_work = (
+            grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
+        )
         if is_diag:
             out = inv_factor.unsqueeze(1) * grad_work
         else:
@@ -615,7 +645,9 @@ class SaberKFAC(optim.Optimizer):
             return grad
 
         grad_dtype = grad.dtype
-        grad_work = grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
+        grad_work = (
+            grad if grad.dtype == inv_factor.dtype else grad.to(inv_factor.dtype)
+        )
         if is_diag:
             out = grad_work * inv_factor.unsqueeze(0)
         else:
@@ -639,19 +671,19 @@ class SaberKFAC(optim.Optimizer):
         group = self.param_groups[0]
 
         if self.steps % self.update_freq == 0:
-            print(f"\n[SABER] Step {self.steps}: Updating KFAC inverses for {len(self.modules)} modules...")
+            print(
+                f"\n[SABER] Step {self.steps}: Updating KFAC inverses for {len(self.modules)} modules..."
+            )
             for i, module in enumerate(self.modules):
                 if i % 10 == 0 and i > 0:
                     print(f"  - Progress: {i}/{len(self.modules)}...")
                 self._update_factors(module)
                 state = self.module_states[module]
                 state["inv_a"] = self._invert_factor(
-                    state["a_factor"], group,
-                    layer_idx=i, factor_type="A"
+                    state["a_factor"], group, layer_idx=i, factor_type="A"
                 )
                 state["inv_g"] = self._invert_factor(
-                    state["g_factor"], group,
-                    layer_idx=i, factor_type="G"
+                    state["g_factor"], group, layer_idx=i, factor_type="G"
                 )
             print("  - KFAC Update Complete.")
 
@@ -668,7 +700,10 @@ class SaberKFAC(optim.Optimizer):
             spatial_size = state.get("spatial_size", 1)
 
             if layer_type == "embedding":
-                if getattr(module, "weight", None) is None or module.weight.grad is None:
+                if (
+                    getattr(module, "weight", None) is None
+                    or module.weight.grad is None
+                ):
                     continue
 
                 grad = module.weight.grad
@@ -679,9 +714,13 @@ class SaberKFAC(optim.Optimizer):
                 if inv_a is not None:
                     precon_grad = self._left_precondition(precon_grad, inv_a, True)
                 if inv_g is not None:
-                    precon_grad = self._right_precondition(precon_grad, inv_g, g_is_diag)
+                    precon_grad = self._right_precondition(
+                        precon_grad, inv_g, g_is_diag
+                    )
 
-                self._apply_update_once(module.weight, precon_grad, group, updated_params)
+                self._apply_update_once(
+                    module.weight, precon_grad, group, updated_params
+                )
                 continue
 
             if layer_type == "mha":
@@ -694,13 +733,19 @@ class SaberKFAC(optim.Optimizer):
                         precon = block
                         try:
                             if inv_g is not None:
-                                precon = self._left_precondition(precon, inv_g, g_is_diag)
+                                precon = self._left_precondition(
+                                    precon, inv_g, g_is_diag
+                                )
                             if inv_a is not None:
-                                precon = self._right_precondition(precon, inv_a, a_is_diag)
+                                precon = self._right_precondition(
+                                    precon, inv_a, a_is_diag
+                                )
                         except RuntimeError:
                             precon = block
                         precon_blocks.append(precon)
-                    self._apply_update_once(w, torch.cat(precon_blocks, dim=0), group, updated_params)
+                    self._apply_update_once(
+                        w, torch.cat(precon_blocks, dim=0), group, updated_params
+                    )
                 continue
 
             if layer_type == "rnn":
@@ -709,49 +754,84 @@ class SaberKFAC(optim.Optimizer):
                     precon_grad = w_ih.grad
                     try:
                         if inv_g is not None:
-                            precon_grad = self._left_precondition(precon_grad, inv_g, g_is_diag)
+                            precon_grad = self._left_precondition(
+                                precon_grad, inv_g, g_is_diag
+                            )
                         if inv_a is not None:
-                            precon_grad = self._right_precondition(precon_grad, inv_a, a_is_diag)
+                            precon_grad = self._right_precondition(
+                                precon_grad, inv_a, a_is_diag
+                            )
                     except RuntimeError:
                         precon_grad = w_ih.grad
                     self._apply_update_once(w_ih, precon_grad, group, updated_params)
                 continue
 
             if layer_type == "layernorm":
-                if getattr(module, "weight", None) is None or module.weight.grad is None:
+                if (
+                    getattr(module, "weight", None) is None
+                    or module.weight.grad is None
+                ):
                     continue
 
                 has_bias = module.bias is not None and module.bias.grad is not None
                 grad_w = module.weight.grad.unsqueeze(1)
-                grad_full = torch.cat([grad_w, module.bias.grad.unsqueeze(1)], dim=1) if has_bias else grad_w
+                grad_full = (
+                    torch.cat([grad_w, module.bias.grad.unsqueeze(1)], dim=1)
+                    if has_bias
+                    else grad_w
+                )
 
                 precon_grad = grad_full
                 try:
                     if inv_g is not None:
                         inv_g_eff = inv_g
                         if g_is_diag:
-                            if inv_g.dim() == 1 and inv_g.shape[0] != precon_grad.shape[0]:
+                            if (
+                                inv_g.dim() == 1
+                                and inv_g.shape[0] != precon_grad.shape[0]
+                            ):
                                 inv_g_eff = inv_g[: precon_grad.shape[0]]
                         else:
-                            if inv_g.dim() == 2 and inv_g.shape[0] != precon_grad.shape[0]:
-                                inv_g_eff = inv_g[: precon_grad.shape[0], : precon_grad.shape[0]]
-                        precon_grad = self._left_precondition(precon_grad, inv_g_eff, g_is_diag)
+                            if (
+                                inv_g.dim() == 2
+                                and inv_g.shape[0] != precon_grad.shape[0]
+                            ):
+                                inv_g_eff = inv_g[
+                                    : precon_grad.shape[0], : precon_grad.shape[0]
+                                ]
+                        precon_grad = self._left_precondition(
+                            precon_grad, inv_g_eff, g_is_diag
+                        )
 
                     if inv_a is not None:
                         inv_a_eff = inv_a
                         if a_is_diag:
-                            if inv_a.dim() == 1 and inv_a.shape[0] != precon_grad.shape[1]:
+                            if (
+                                inv_a.dim() == 1
+                                and inv_a.shape[0] != precon_grad.shape[1]
+                            ):
                                 inv_a_eff = inv_a[: precon_grad.shape[1]]
                         else:
-                            if inv_a.dim() == 2 and inv_a.shape[0] != precon_grad.shape[1]:
-                                inv_a_eff = inv_a[: precon_grad.shape[1], : precon_grad.shape[1]]
-                        precon_grad = self._right_precondition(precon_grad, inv_a_eff, a_is_diag)
+                            if (
+                                inv_a.dim() == 2
+                                and inv_a.shape[0] != precon_grad.shape[1]
+                            ):
+                                inv_a_eff = inv_a[
+                                    : precon_grad.shape[1], : precon_grad.shape[1]
+                                ]
+                        precon_grad = self._right_precondition(
+                            precon_grad, inv_a_eff, a_is_diag
+                        )
                 except RuntimeError:
                     precon_grad = grad_full
 
-                self._apply_update_once(module.weight, precon_grad[:, 0], group, updated_params)
+                self._apply_update_once(
+                    module.weight, precon_grad[:, 0], group, updated_params
+                )
                 if has_bias:
-                    self._apply_update_once(module.bias, precon_grad[:, 1], group, updated_params)
+                    self._apply_update_once(
+                        module.bias, precon_grad[:, 1], group, updated_params
+                    )
                 continue
 
             if getattr(module, "weight", None) is None or module.weight.grad is None:
@@ -759,7 +839,11 @@ class SaberKFAC(optim.Optimizer):
 
             is_conv = isinstance(module, nn.Conv2d)
             orig_shape = module.weight.grad.shape
-            grad_reshape = module.weight.grad.view(module.weight.grad.shape[0], -1) if is_conv else module.weight.grad
+            grad_reshape = (
+                module.weight.grad.view(module.weight.grad.shape[0], -1)
+                if is_conv
+                else module.weight.grad
+            )
 
             has_bias = module.bias is not None and module.bias.grad is not None
             grad_full = (
@@ -771,9 +855,13 @@ class SaberKFAC(optim.Optimizer):
             precon_grad_full = grad_full
             try:
                 if inv_g is not None:
-                    precon_grad_full = self._left_precondition(precon_grad_full, inv_g, g_is_diag)
+                    precon_grad_full = self._left_precondition(
+                        precon_grad_full, inv_g, g_is_diag
+                    )
                 if inv_a is not None:
-                    precon_grad_full = self._right_precondition(precon_grad_full, inv_a, a_is_diag)
+                    precon_grad_full = self._right_precondition(
+                        precon_grad_full, inv_a, a_is_diag
+                    )
                 precon_grad_full = precon_grad_full / spatial_size
             except RuntimeError:
                 precon_grad_full = grad_full
@@ -815,24 +903,24 @@ class SaberKFAC(optim.Optimizer):
 
 
 class Args:
-    model_name      = "google/gemma-2-9b"
-    dataset_size    = None
-    eval_size       = None
-    max_length      = 128
-    epochs          = 1
-    batch_size      = 12
-    learning_rate   = 5e-6
-    warmup_ratio    = 0.1
-    max_grad_norm   = 0.5
+    model_name = "google/gemma-2-9b"
+    dataset_size = None
+    eval_size = None
+    max_length = 128
+    epochs = 1
+    batch_size = 12
+    learning_rate = 5e-6
+    warmup_ratio = 0.1
+    max_grad_norm = 0.5
     # LoRA
-    lora_r          = 8
-    lora_alpha      = 16
-    lora_dropout    = 0.05
-    output_dir      = "./ag_news_lora_eval_shampoo"
-    seed            = 42
-    optimizers      = ["shampoo"]
-    use_wandb       = False
-    wandb_project   = "saber-kfac-ag-news"
+    lora_r = 8
+    lora_alpha = 16
+    lora_dropout = 0.05
+    output_dir = "./ag_news_lora_eval_shampoo"
+    seed = 42
+    optimizers = ["shampoo"]
+    use_wandb = False
+    wandb_project = "saber-kfac-ag-news"
 
 
 class AdapterCheckpointCallback(TrainerCallback):
@@ -884,7 +972,7 @@ class MetricsCallback(TrainerCallback):
 
     def on_step_end(self, args, state, control, **kwargs):
         if torch.cuda.is_available():
-            mem = torch.cuda.max_memory_allocated() / (1024 ** 2)
+            mem = torch.cuda.max_memory_allocated() / (1024**2)
             if mem > self.peak_memory:
                 self.peak_memory = mem
 
@@ -910,7 +998,9 @@ def format_ag_news_for_clm(examples, tokenizer, max_length: int = 128):
     # Labels: 1: World, 2: Sports, 3: Business, 4: Sci/Tech
     label_names = ["World", "Sports", "Business", "Sci/Tech"]
     texts = []
-    for title, desc, label in zip(examples["title"], examples["description"], examples["label"]):
+    for title, desc, label in zip(
+        examples["title"], examples["description"], examples["label"]
+    ):
         # label is 1-4, map to 0-3
         idx = label - 1
         label_name = label_names[idx]
@@ -934,7 +1024,7 @@ def get_label_token_ids(tokenizer, label_words):
     label_token_ids = []
     for word in label_words:
         full_ids = tokenizer.encode(prefix + word, add_special_tokens=False)
-        
+
         if prefix_len < len(full_ids):
             # Normal case: label token(s) follow the prefix
             label_token_ids.append(full_ids[prefix_len])
@@ -943,11 +1033,12 @@ def get_label_token_ids(tokenizer, label_words):
             # and take the last token (handles leading-space merge edge case)
             fallback_ids = tokenizer.encode(word, add_special_tokens=False)
             label_token_ids.append(fallback_ids[-1])
-            print(f"[WARN] BPE boundary merge for '{word}', using fallback token: {fallback_ids[-1]}")
+            print(
+                f"[WARN] BPE boundary merge for '{word}', using fallback token: {fallback_ids[-1]}"
+            )
 
     print(f"[INFO] Label token IDs: {list(zip(label_words, label_token_ids))}")
     return label_token_ids
-
 
 
 def compute_accuracy(model, eval_dataloader, tokenizer, device, label_words):
@@ -1038,15 +1129,15 @@ def get_optimizer(opt_name, model, args):
             lr=args.learning_rate,
             update_freq=10,
             damping=1e-4,
-            lp_tail=10.0,            # unused (enable_bose=False) but kept sane
-            mass_target=0.7,         # unused (enable_bose=False) but kept sane
+            lp_tail=10.0,
+            mass_target=0.7,
             momentum=0.9,
             weight_decay=0.0,
             enable_diagnostics=True,
             diagnostics_interval=10,
             diagnostics_print=False,
-            enable_bose=False,
-            alpha_min=1.0,           # no annealing for vanilla
+            enable_bose=True,
+            alpha_min=1.0,  # no annealing for vanilla
             alpha_max=1.0,
             warmup_steps=0,
             trainable_only=True,
@@ -1064,8 +1155,8 @@ def get_optimizer(opt_name, model, args):
             lr=args.learning_rate,
             update_freq=10,
             damping=1e-4,
-            lp_tail=10.0,            # tail_weight=0.1 < typical head_weight~1 ✓
-            mass_target=0.7,         # 30% eigenvalues suppressed as tail
+            lp_tail=10.0,  # tail_weight=0.1 < typical head_weight~1 ✓
+            mass_target=0.7,  # 30% eigenvalues suppressed as tail
             momentum=0.9,
             weight_decay=0.0,
             enable_diagnostics=True,
@@ -1119,11 +1210,20 @@ def aggregate_diagnostics(opt):
     return diagnostics
 
 
-def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized_eval,
-                                tokenizer, data_collator, device, bf16):
-    print(f"\n{'='*60}")
+def run_training_for_optimizer(
+    opt_name,
+    model,
+    args,
+    tokenized_train,
+    tokenized_eval,
+    tokenizer,
+    data_collator,
+    device,
+    bf16,
+):
+    print(f"\n{'=' * 60}")
     print(f"RUNNING OPTIMIZER: {opt_name}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
@@ -1148,7 +1248,7 @@ def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized
         adam_beta2=0.95,
         adam_epsilon=1e-8,
         use_cpu=(device.type == "cpu"),
-        bf16=False, 
+        bf16=False,
         fp16=False,
     )
 
@@ -1207,6 +1307,7 @@ def main():
 
     if getattr(args, "use_wandb", False):
         import wandb
+
         os.environ["WANDB_PROJECT"] = args.wandb_project
 
     if torch.cuda.is_available():
@@ -1227,9 +1328,13 @@ def main():
     dataset_eval = dataset["test"]
 
     if args.dataset_size is not None:
-        dataset_train = dataset_train.select(range(min(args.dataset_size, len(dataset_train))))
+        dataset_train = dataset_train.select(
+            range(min(args.dataset_size, len(dataset_train)))
+        )
     if args.eval_size is not None:
-        dataset_eval = dataset_eval.select(range(min(args.eval_size, len(dataset_eval))))
+        dataset_eval = dataset_eval.select(
+            range(min(args.eval_size, len(dataset_eval)))
+        )
 
     print(f"Train size: {len(dataset_train)}, Eval size: {len(dataset_eval)}")
 
@@ -1248,9 +1353,7 @@ def main():
 
     def get_lora_model():
         model = AutoModelForCausalLM.from_pretrained(
-            args.model_name,
-            torch_dtype=torch.float32,
-            attn_implementation="sdpa"
+            args.model_name, torch_dtype=torch.float32, attn_implementation="sdpa"
         )
         lora_config = LoraConfig(
             task_type=TaskType.CAUSAL_LM,
@@ -1265,8 +1368,15 @@ def main():
     for opt_name in args.optimizers:
         model = get_lora_model()
         res = run_training_for_optimizer(
-            opt_name, model, args, tokenized_train, tokenized_eval,
-            tokenizer, data_collator, device, bf16,
+            opt_name,
+            model,
+            args,
+            tokenized_train,
+            tokenized_eval,
+            tokenizer,
+            data_collator,
+            device,
+            bf16,
         )
         results[opt_name] = res
         del model
@@ -1276,8 +1386,10 @@ def main():
 
     # Final Report
     print("\n" + "=" * 110)
-    print(f"{'Optimizer':<15} | {'Acc':<8} | {'Eval Loss':<10} | {'Train Loss':<10} | "
-          f"{'Max LogDet':<10} | {'Mean Kappa':<10} | {'Mean k*':<8} | {'Mean r_eff':<10} | {'Time (s)':<10}")
+    print(
+        f"{'Optimizer':<15} | {'Acc':<8} | {'Eval Loss':<10} | {'Train Loss':<10} | "
+        f"{'Max LogDet':<10} | {'Mean Kappa':<10} | {'Mean k*':<8} | {'Mean r_eff':<10} | {'Time (s)':<10}"
+    )
     print("-" * 110)
     for opt in args.optimizers:
         r = results[opt]
