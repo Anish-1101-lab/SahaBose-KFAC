@@ -28,7 +28,7 @@ pip install qwen-vl-utils   # needed for Qwen2-VL experiments
 
 ## 2. Use the Optimizer
 
-The public import surface lives at `src/sahabose_kfac.py`, which loads the canonical implementation from `src/sahabose-kfac/sahabose-kfac.py`:
+The optimizer is exported directly from the package initializer at `src/sahabose_kfac/__init__.py`:
 
 ```python
 import sys
@@ -109,10 +109,10 @@ python src/anish/squad.py
 
 ```bash
 # Full optimizer test suite
-pytest src/sahabose-kfac/tests -v
+pytest src/sahabose_kfac/tests -v
 
 # A single test file
-pytest src/sahabose-kfac/tests/test_sahabose_kfac.py -v
+pytest src/sahabose_kfac/tests/test_sahabose_kfac.py -v
 ```
 
 ---
@@ -140,7 +140,7 @@ audit_sahabose_coverage(model)
 
 **Factor refresh is slow**: increase `update_freq`. Factor refreshes dominate wall-clock overhead; updating every 20–50 steps instead of every step is usually lossless in final accuracy.
 
-**Import error on `sahabose-kfac`**: always import through `sahabose_kfac` — never try to import `sahabose-kfac` directly.
+**Import error on `sahabose_kfac`**: make sure `path/to/SAHABOSE-KFAC/src` is on `PYTHONPATH` or inserted into `sys.path`.
 
 ---
 

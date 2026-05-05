@@ -5,7 +5,7 @@ Compares SAHABOSE-KFAC against Baseline AdamW tracking:
 - Peak memory usage
 - Evaluation Loss (Accuracy substitute for simplicity)
 
-Loads SAHABOSE-KFAC from the shared optimizer implementation under src/sahabose-kfac.
+Loads SAHABOSE-KFAC from the shared optimizer package under src/sahabose_kfac.
 """
 
 import argparse

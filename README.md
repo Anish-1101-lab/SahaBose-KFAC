@@ -163,7 +163,7 @@ for batch in dataloader:
     optimizer.zero_grad()
 ```
 
-The public import surface is `src/sahabose_kfac.py`, which loads the canonical implementation from `src/sahabose-kfac/sahabose-kfac.py`.
+The public import surface is the package `src/sahabose_kfac/`, which exports the optimizer from its `__init__.py`.
 
 ### 2. Run a supported experiment
 
@@ -184,8 +184,8 @@ python src/train_text_retrieval_siglip.py
 ### 3. Run the optimizer test suite
 
 ```bash
-pytest src/sahabose-kfac/tests -v
-pytest src/sahabose-kfac/tests/test_sahabose_kfac.py -v
+pytest src/sahabose_kfac/tests -v
+pytest src/sahabose_kfac/tests/test_sahabose_kfac.py -v
 ```
 
 See [QUICKSTART.md](QUICKSTART.md) for a more detailed walkthrough including key hyperparameters and experiment configuration.
@@ -226,8 +226,9 @@ SAHABOSE-KFAC/
   QUICKSTART.md
   requirements.txt
   src/
-    sahabose-kfac/
-      sahabose-kfac.py              # Main SahaBose-KFAC optimizer
+    sahabose_kfac/
+      __init__.py                # Public package exports
+      optimizer.py               # Main SahaBose-KFAC optimizer
       operators.py               # Saha and Bose spectral operators
       layers.py                  # Per-layer preconditioning logic
       utils.py                   # Factor extraction and scheduler utilities
@@ -236,7 +237,6 @@ SAHABOSE-KFAC/
     optims/
       ekfac.py                   # Baseline EKFAC implementation
       shampoo.py                 # Baseline Shampoo implementation
-    sahabose_kfac.py             # Public import shim for the optimizer package
     utils.py                     # Shared plotting, logging, and JSON helpers
     image_captioning_blip.py
     image_captioning.py
@@ -247,7 +247,7 @@ SAHABOSE-KFAC/
 
 ### Core Optimizer Path
 
-The canonical implementation lives at [`src/sahabose-kfac/sahabose-kfac.py`](src/sahabose-kfac/sahabose-kfac.py). Because the package directory and implementation file both contain hyphens, the public interface is [`src/sahabose_kfac.py`](src/sahabose_kfac.py), which exposes `SahaboseKFAC`, `load_sahabose_kfac()`, and the coverage helpers.
+The canonical implementation lives at [`src/sahabose_kfac/optimizer.py`](src/sahabose_kfac/optimizer.py). The package initializer [`src/sahabose_kfac/__init__.py`](src/sahabose_kfac/__init__.py) exposes `SahaboseKFAC`, `load_sahabose_kfac()`, and the coverage helpers.
 
 ---
 

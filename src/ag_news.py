@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 # ==============================================================================
 # SAHABOSE-KFAC EMBEDDED IMPLEMENTATION
-# (standalone copy kept here so ag_news.py can be run without the shared loader)
+# (standalone copy kept here so ag_news.py can be run without the shared package)
 # ==============================================================================
 
 
