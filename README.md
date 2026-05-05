@@ -1,7 +1,7 @@
 # SahaBose-KFAC
 
 <p align="center">
-  <img src="paper-plots/fig3_3d_loss_landscape.gif" width="720" alt="SahaBose-KFAC (white) converges smoothly while KFAC, AdamW, and SGD oscillate across the loss landscape">
+  <img src="assets/fig3_3d_loss_landscape.gif" width="720" alt="SahaBose-KFAC (white) converges smoothly while KFAC, AdamW, and SGD oscillate across the loss landscape">
   <br>
   <em>SahaBose-KFAC (white) converges smoothly while KFAC, AdamW, and SGD oscillate across the loss landscape.</em>
 </p>
