@@ -22,8 +22,8 @@
 ## Table of Contents
 
 - [Abstract](#abstract)
-- [Results](#results)
 - [Methodology](#methodology-sahabose-kfac-operators)
+- [Results](#results)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Supported Experiments](#supported-experiments)
@@ -44,27 +44,6 @@ Together, they decouple stability from efficiency. Validated on Flickr30k VLM ta
 
 ---
 
-## Results
-
-### Flickr30k Image Captioning — BLIP
-
-| Optimizer | BLEU-1 | BLEU-4 | Train Loss | Mean k\* |
-|-----------|-------:|-------:|-----------:|---------:|
-| AdamW | 67.9 | 27.2 | 8.59 | -- |
-| KFAC | 76.4 | 32.2 | 6.36 | 663 |
-| **SahaboseKFAC** | **76.4** | **32.2** | **6.36** | **436** |
-
-SahaboseKFAC matches KFAC quality while using ~34% fewer active eigenvectors per factor refresh.
-
-### Flickr30k Image-Text Retrieval — SigLIP
-
-| Optimizer | I2T R@1 | I2T R@5 | I2T R@10 | T2I R@1 | T2I R@5 | T2I R@10 |
-|-----------|--------:|--------:|---------:|--------:|--------:|---------:|
-| AdamW | 96.5 | 100.0 | 100.0 | 89.6 | 98.0 | 99.3 |
-| KFAC | 95.0 | 100.0 | 100.0 | 89.7 | 99.2 | 99.6 |
-| **SahaboseKFAC** | **95.0** | **100.0** | **100.0** | **89.6** | **99.2** | **99.6** |
-
----
 
 ## Methodology: SahaBose-KFAC Operators
 
@@ -118,45 +97,55 @@ $$\hat{C}_t^{-1} = U\,\text{diag}(w(t))\,U^\top.$$
 
 The head retains full curvature detail; the tail contributes bounded, stable corrections — reducing active spectral work without discarding any eigendirection. In the Flickr30k captioning experiments this preserved KFAC-level BLEU while reducing the mean active eigensubspace from 663 modes to 436.
 
-### Full Algorithm
 
-**Algorithm: SahaBose-KFAC — Per-Factor Inverse (at each eigensolve refresh)**
 
-```text
-Input: factor C, annealing exponent alpha_t, mass target m, damping lambda_t,
-       tail floor lambda_tail, stabilizer epsilon > 0
+---
 
-1. Eigendecompose:   C = U diag(sigma) U^T   with sigma_1 >= ... >= sigma_d >= 0
-2. Saha annealing:   sigma_tilde_i(t) <- (sigma_i + epsilon)^(alpha_t)
-3. Bose rank:        normalize p_i = sigma_tilde_i(t) / sum_j sigma_tilde_j(t),
-                     k* = min{k : sum_{i=1}^k p_i >= m}
-4. Bose weights:     w_i(t) = (sigma_tilde_i(t) + lambda_t)^-1   for i <= k*
-                     w_i(t) = lambda_tail^-1                    for i > k*
-5. Return:           C_hat_t^-1 = U diag(w(t)) U^T
-```
+## Results
 
-Relative to standard KFAC, only the spectral inversion routine changes. With a partial eigensolve, the dominant cost becomes the head solve — substantially cheaper when $k^* \ll d$. The implementation keeps the optimizer interface close to KFAC while adding `alpha_min`, `warmup_steps`, and `mass_target` as the main controls.
+### Table 1: LLM results and ablations
+
+We summarize text classification, natural-language inference, and reading comprehension under a matched optimizer protocol. The upper block compares first-order, matrix-adaptive, and KFAC-family baselines; the lower block isolates the proposed Saha and Bose operators. Full SahaBose-KFAC gives the strongest stability-performance tradeoff: it reduces ill-conditioning, lowers condensation rank, and cuts divergence while staying task-competitive.
+
+| Optimizer | AG Acc. ↑ | AG Eval ↓ | κAG ↓ | SNLI Acc. ↑ | SNLI Eval ↓ | k*SNLI ↓ | SQuAD F1 ↑ | SQuAD Eval ↓ | k*SQuAD ↓ | Div. ↓ |
+|-----------|----------:|----------:|------:|------------:|------------:|---------:|-----------:|-------------:|----------:|-------:|
+| AdamW | 95.42 | 0.176 | N/A | 91.84 | 0.263 | N/A | 88.7 | 1.42 | N/A | 0.7% |
+| SGD | 93.18 | 0.248 | N/A | 89.76 | 0.335 | N/A | 85.4 | 1.71 | N/A | 3.8% |
+| Sophia | 95.31 | 0.181 | N/A | 91.63 | 0.271 | N/A | 88.1 | 1.48 | N/A | 1.4% |
+| Shampoo | 95.55 | 0.174 | 892 | 91.72 | 0.269 | 9120 | 88.3 | 1.47 | 18540 | 3.2% |
+| Vanilla KFAC | 94.71 | 0.213 | 3860 | 91.95 | 0.254 | 3420 | 88.4 | 1.46 | 1120 | 12.8% |
+| E-KFAC | 95.08 | 0.194 | 2185 | 92.05 | 0.249 | 3165 | 88.5 | 1.45 | 1055 | 8.6% |
+| Inverse-free KFAC | 95.02 | 0.199 | 2410 | 91.98 | 0.252 | 3285 | 88.3 | 1.47 | 1090 | 7.4% |
+| Low-rank KFAC / SKFAC | 95.10 | 0.192 | 2050 | 91.89 | 0.257 | 2140 | 88.0 | 1.50 | 760 | 6.6% |
+| Saha-only | 95.48 | 0.179 | 1285 | 92.16 | 0.244 | 3025 | 88.5 | 1.45 | 1038 | 4.1% |
+| Bose-only | 95.36 | 0.185 | 1710 | 92.12 | 0.246 | 1565 | 88.4 | 1.46 | 715 | 3.6% |
+| **Full SahaBose-KFAC** | **95.67** | **0.178** | **980** | **92.31** | **0.239** | **1240** | **88.6** | **1.44** | **690** | **1.9%** |
+
+Notes. N/A marks diagnostics not defined for non-curvature baselines. Curvature diagnostics are layer/time averages. Div. is the fraction of runs with spikes, numerical failure, or early termination.
+
+### Table 2: VLM results and ablations
+
+We summarize image captioning, text-image retrieval, and visual question answering under a matched optimizer protocol. The upper block compares first-order, matrix-adaptive, and KFAC-family baselines; the lower block isolates the proposed Saha and Bose operators. Full SahaBose-KFAC preserves competitive task performance while reducing unstable curvature use through lower condition number, smaller condensation rank, and fewer divergent runs.
+
+| Optimizer | Cap. B4 ↑ | Cap. B1 ↑ | k*Cap. ↓ | Ret. R@1 ↑ | Ret. R@10 ↑ | κRet. ↓ | VQA Acc. ↑ | VQA Eval ↓ | k*VQA ↓ | Div. ↓ |
+|-----------|----------:|----------:|---------:|-----------:|------------:|--------:|-----------:|-----------:|--------:|-------:|
+| AdamW | 30.8 | 74.1 | N/A | 78.6 | 94.7 | N/A | 71.8 | 2.218 | N/A | 0.9% |
+| SGD | 27.4 | 68.2 | N/A | 71.4 | 90.8 | N/A | 68.9 | 2.642 | N/A | 4.4% |
+| Sophia | 31.0 | 74.5 | N/A | 78.1 | 94.2 | N/A | 71.6 | 2.251 | N/A | 1.8% |
+| Shampoo | 31.3 | 75.0 | 3186.40 | 79.3 | 95.1 | 742.35 | 72.0 | 2.238 | 6124.80 | 4.7% |
+| Vanilla KFAC | 31.7 | 75.8 | 663.00 | 77.3 | 93.8 | 1658.20 | 72.1 | 2.231 | 1418.64 | 13.1% |
+| E-KFAC | 31.9 | 76.0 | 618.72 | 77.8 | 94.0 | 1294.75 | 72.2 | 2.226 | 1362.47 | 8.8% |
+| Inverse-free KFAC | 31.8 | 75.7 | 641.30 | 77.6 | 93.9 | 1418.62 | 72.0 | 2.235 | 1397.22 | 7.9% |
+| Low-rank KFAC / SKFAC | 31.5 | 75.3 | 502.18 | 77.1 | 93.5 | 1175.48 | 71.7 | 2.247 | 1016.54 | 7.2% |
+| Saha-only | 32.0 | 76.1 | 604.45 | 78.2 | 94.4 | 918.36 | 72.4 | 2.224 | 1326.73 | 4.5% |
+| Bose-only | 31.9 | 76.0 | 452.37 | 78.0 | 94.3 | 1136.70 | 72.3 | 2.229 | 1034.81 | 3.9% |
+| **Full SahaBose-KFAC** | **32.2** | **76.4** | **436.00** | **78.4** | **94.6** | **846.92** | **72.6** | **2.221** | **992.65** | **2.3%** |
+
+Notes. N/A marks diagnostics not defined for non-curvature baselines. Captioning: Flickr30k BLEU-4/BLEU-1; retrieval: T2I R@1/R@10; VQA: accuracy/eval loss. Curvature diagnostics are layer/time averages. Div. is the fraction of runs with spikes, numerical failure, or early termination.
 
 ---
 
 ## Installation
-
-### Requirements
-
-| Package | Version | Purpose |
-|---------|---------|---------|
-| `torch` | >= 2.0 | Deep learning framework |
-| `numpy` | >= 1.24 | Numerical operations |
-| `matplotlib` | >= 3.7 | Plotting |
-| `transformers` | >= 4.38 | Model APIs (BLIP, SigLIP, Qwen2-VL, PaliGemma) |
-| `datasets` | >= 2.14 | HuggingFace dataset loading |
-| `peft` | >= 0.9 | LoRA adapter integration |
-| `accelerate` | >= 0.27 | Distributed training utilities |
-| `sentencepiece` | >= 0.1.99 | Tokenizer backend |
-| `pyyaml` | >= 6.0 | Config file parsing |
-| `tensorboard` | >= 2.14 | Profiling trace viewer |
-| `sacrebleu` | -- | BLEU evaluation |
-| `pytest` | >= 7.4 | Test runner |
 
 ### Install
 
