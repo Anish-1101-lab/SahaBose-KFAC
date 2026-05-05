@@ -47,7 +47,7 @@ from sahabose_kfac import (
     format_sahabose_coverage,
     validate_sahabose_coverage,
 )
-from utils import prepare_run_dir
+from utils import load_config, prepare_run_dir
 
 # ============================================================================
 # CONFIG
@@ -745,6 +745,77 @@ def run_training(
 
 
 def main():
+    import argparse as _argparse
+    _p = _argparse.ArgumentParser(description="BLIP captioning on Flickr30k")
+    _p.add_argument("--config", required=True, metavar="PATH",
+                    help="Path to YAML config file (e.g. configs/image_captioning_blip.yaml)")
+    _cfg = load_config(_p.parse_args().config)
+
+    # Inject config values into module-level constants so all
+    # functions and class methods that reference them pick up
+    # the loaded values without further argument threading.
+    global OPTIMIZERS_TO_RUN, MODEL_CHECKPOINT, DATASET_NAME, CAPTION_FIELD
+    global CAPTIONS_PER_IMAGE, MAX_TRAIN_SAMPLES, MAX_VAL_SAMPLES, MAX_CAPTION_LENGTH
+    global EPOCHS, BATCH_SIZE, EVAL_BATCH_SIZE, GRAD_ACCUM, MIXED_PRECISION, LOG_INTERVAL
+    global EVAL_GEN_SAMPLES, MAX_NEW_TOKENS, NUM_BEAMS, NUM_WORKERS, PREFETCH_FACTOR, PIN_MEMORY
+    global ADAMW_LR, ADAMW_WEIGHT_DECAY
+    global SAHABOSE_LR, SAHABOSE_DAMPING, SAHABOSE_UPDATE_FREQ, SAHABOSE_MOMENTUM
+    global SAHABOSE_WEIGHT_DECAY, SAHABOSE_WARMUP_STEPS, SAHABOSE_MAX_FULL_FACTOR_DIM
+    global SAHABOSE_ENABLE_BOSE, SAHABOSE_LP_TAIL, SAHABOSE_MASS_TARGET
+    global KFAC_LR, KFAC_DAMPING, KFAC_UPDATE_FREQ, KFAC_MOMENTUM, KFAC_WEIGHT_DECAY
+    global KFAC_WARMUP_STEPS, KFAC_MAX_FULL_FACTOR_DIM
+    global SHAMPOO_LR, SHAMPOO_MOMENTUM, SHAMPOO_WEIGHT_DECAY, SHAMPOO_UPDATE_FREQ
+    global SHAMPOO_EPSILON, SHAMPOO_MAX_FULL_FACTOR_DIM
+    global SEED, DEVICE
+
+    OPTIMIZERS_TO_RUN          = _cfg.optimizers_to_run
+    MODEL_CHECKPOINT           = _cfg.model_checkpoint
+    DATASET_NAME               = _cfg.dataset_name
+    CAPTION_FIELD              = _cfg.caption_field
+    CAPTIONS_PER_IMAGE         = _cfg.captions_per_image
+    MAX_TRAIN_SAMPLES          = _cfg.max_train_samples
+    MAX_VAL_SAMPLES            = _cfg.max_val_samples
+    MAX_CAPTION_LENGTH         = _cfg.max_caption_length
+    EPOCHS                     = _cfg.epochs
+    BATCH_SIZE                 = _cfg.batch_size
+    EVAL_BATCH_SIZE            = _cfg.eval_batch_size
+    GRAD_ACCUM                 = _cfg.grad_accum
+    MIXED_PRECISION            = _cfg.mixed_precision
+    LOG_INTERVAL               = _cfg.log_interval
+    EVAL_GEN_SAMPLES           = _cfg.eval_gen_samples
+    MAX_NEW_TOKENS             = _cfg.max_new_tokens
+    NUM_BEAMS                  = _cfg.num_beams
+    NUM_WORKERS                = _cfg.num_workers
+    PREFETCH_FACTOR            = _cfg.prefetch_factor
+    PIN_MEMORY                 = _cfg.pin_memory
+    ADAMW_LR                   = _cfg.adamw_lr
+    ADAMW_WEIGHT_DECAY         = _cfg.adamw_weight_decay
+    SAHABOSE_LR                = _cfg.sahabose_lr
+    SAHABOSE_DAMPING           = _cfg.sahabose_damping
+    SAHABOSE_UPDATE_FREQ       = _cfg.sahabose_update_freq
+    SAHABOSE_MOMENTUM          = _cfg.sahabose_momentum
+    SAHABOSE_WEIGHT_DECAY      = _cfg.sahabose_weight_decay
+    SAHABOSE_WARMUP_STEPS      = _cfg.sahabose_warmup_steps
+    SAHABOSE_MAX_FULL_FACTOR_DIM = _cfg.sahabose_max_full_factor_dim
+    SAHABOSE_ENABLE_BOSE       = _cfg.sahabose_enable_bose
+    SAHABOSE_LP_TAIL           = _cfg.sahabose_lp_tail
+    SAHABOSE_MASS_TARGET       = _cfg.sahabose_mass_target
+    KFAC_LR                    = _cfg.kfac_lr
+    KFAC_DAMPING               = _cfg.kfac_damping
+    KFAC_UPDATE_FREQ           = _cfg.kfac_update_freq
+    KFAC_MOMENTUM              = _cfg.kfac_momentum
+    KFAC_WEIGHT_DECAY          = _cfg.kfac_weight_decay
+    KFAC_WARMUP_STEPS          = _cfg.kfac_warmup_steps
+    KFAC_MAX_FULL_FACTOR_DIM   = _cfg.kfac_max_full_factor_dim
+    SHAMPOO_LR                 = _cfg.shampoo_lr
+    SHAMPOO_MOMENTUM           = _cfg.shampoo_momentum
+    SHAMPOO_WEIGHT_DECAY       = _cfg.shampoo_weight_decay
+    SHAMPOO_UPDATE_FREQ        = _cfg.shampoo_update_freq
+    SHAMPOO_EPSILON            = _cfg.shampoo_epsilon
+    SHAMPOO_MAX_FULL_FACTOR_DIM = _cfg.shampoo_max_full_factor_dim
+    SEED                       = _cfg.seed
+    DEVICE                     = _cfg.device
+
     run_dir = prepare_run_dir("flickr_captioning_blip")
     print(f"Run directory: {run_dir}")
 

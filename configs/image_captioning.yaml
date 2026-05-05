@@ -1,0 +1,222 @@
+# =============================================================
+# Image Captioning — BLIP on Flickr30k (full fine-tune, argparse)
+# Script: scripts/image_captioning.py
+#
+# Full fine-tunes Salesforce BLIP captioning checkpoints on
+# Flickr30k and benchmarks multiple optimizers on train loss
+# and BLEU-1/4 scores.
+#
+# Usage:
+#   python scripts/image_captioning.py --config configs/image_captioning.yaml
+# =============================================================
+
+
+# -------------------------------------------------------------
+# Run / General
+# -------------------------------------------------------------
+
+# Optimizers to benchmark in sequence (fresh model for each).
+# Choices: adamw | sgd | sahabose | kfac | shampoo
+optimizers:
+  - "sgd"
+
+# Root directory for per-optimizer outputs (checkpoints, logs)
+output_dir: "./image_captioning_results"
+
+# Random seed for reproducibility across all optimizers
+seed: 1
+
+
+# -------------------------------------------------------------
+# Model / Dataset
+# -------------------------------------------------------------
+
+# HuggingFace model checkpoint for BLIP captioning
+model_checkpoint: "Salesforce/blip-image-captioning-base"
+
+# HuggingFace dataset identifier for Flickr30k
+dataset_name: "AnyModal/flickr30k"
+
+# Column in the dataset that holds the list of reference captions
+caption_field: "original_alt_text"
+
+# Number of captions per image to use as separate training pairs
+# (Flickr30k provides 5 reference captions per image)
+captions_per_image: 5
+
+# Cap on training images. null uses the full training split (~29 000 images).
+# Reduce (e.g., 5000) for quick experiments.
+max_train_samples: null
+
+# Number of validation images to load for BLEU evaluation
+max_val_samples: 500
+
+# Maximum caption token length; longer captions are truncated,
+# shorter ones are padded to this length
+max_caption_length: 64
+
+
+# -------------------------------------------------------------
+# Training loop
+# -------------------------------------------------------------
+
+# Number of full passes over the training set
+epochs: 1
+
+# Per-device train batch size (GPU memory footprint scales linearly)
+batch_size: 32
+
+# Per-device eval/generation batch size for BLEU decoding
+eval_batch_size: 16
+
+# Gradient accumulation steps.
+# Effective batch size = batch_size * grad_accum (here: 32 * 3 = 96).
+grad_accum: 3
+
+# Mixed precision mode: "no" | "fp16" | "bf16"
+# bf16 requires Ampere GPU or newer; fp16 works on older GPUs.
+mixed_precision: "bf16"
+
+# Trainer logging frequency (every N steps)
+log_interval: 1
+
+# DataLoader worker processes for parallel data loading.
+# Set 0 to disable multiprocessing (useful for debugging).
+num_workers: 4
+
+# Set true to disable DataLoader pin_memory.
+# Useful when running on CPU or MPS (Apple Silicon).
+no_pin_memory: false
+
+
+# -------------------------------------------------------------
+# Generation / BLEU evaluation
+# Runs at the end of each epoch on the validation split.
+# -------------------------------------------------------------
+
+# Number of validation images decoded and scored for BLEU
+# (subset of max_val_samples, for speed)
+eval_gen_samples: 200
+
+# Maximum new tokens to generate per caption during beam search
+max_new_tokens: 30
+
+# Beam search width — larger values improve quality but are slower
+num_beams: 3
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — AdamW
+# Standard adaptive gradient descent with weight decay.
+# -------------------------------------------------------------
+adamw_lr: 2.0e-5
+adamw_weight_decay: 0.01
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — SGD with Nesterov momentum
+# -------------------------------------------------------------
+sgd_lr: 2.0e-5
+sgd_momentum: 0.9
+sgd_weight_decay: 0.01
+
+# Set true to disable Nesterov momentum (use plain heavy-ball SGD)
+no_sgd_nesterov: false
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — SAHABOSE-KFAC
+# Full second-order method combining:
+#   • Saha eigenvalue annealing  — gradually increases exponent
+#     from alpha_min → alpha_max over warmup_steps, smoothing
+#     early training when curvature estimates are noisy.
+#   • Bose curvature condensation — suppresses tail (low-signal)
+#     eigendirections using a two-regime preconditioner.
+#
+# Damping constraint:
+#   For BLIP-base (hidden_size=768) with eigenvalues ~O(1):
+#     head_weight ≈ 1 / (eig + damping)
+#     tail_weight = 1 / lp_tail
+#   We need tail_weight < head_weight, i.e. lp_tail > eig + damping.
+#   With damping=0.01: head_weight ≈ 1; lp_tail=10 → tail_weight=0.1 ✓
+#   Old damping=2.1 compressed the dynamic range to 0.15–0.48, scaling
+#   all gradients DOWN below identity — corrected by using 0.01 here.
+# -------------------------------------------------------------
+
+# Learning rate for SAHABOSE-KFAC.
+# Kept lower than AdamW (2e-5) because the preconditioner already
+# scales gradient magnitudes, so a smaller base LR is appropriate.
+sahabose_lr: 5.0e-6
+
+# Tikhonov damping added to eigenvalues before inversion.
+# Acts as a floor on the preconditioner to prevent blow-up for
+# near-zero eigenvalues.
+sahabose_damping: 0.01
+
+# Factor update frequency (steps between Kronecker factor recomputation).
+# Lower → more accurate curvature, higher compute cost.
+sahabose_update_freq: 20
+
+# Heavy-ball momentum coefficient
+sahabose_momentum: 0.9
+
+# L2 weight decay (applied to parameter gradients before the update)
+sahabose_weight_decay: 0.01
+
+# Number of warm-up steps for the Saha eigenvalue annealing schedule.
+# During warm-up, alpha ramps from alpha_min to alpha_max (both fixed
+# at 1.0 for vanilla KFAC, annealed here).
+sahabose_warmup_steps: 500
+
+# Layers whose input or output dimension exceeds this threshold use
+# diagonal (not full) Kronecker factors to save memory.
+# BLIP-base: all attention/embedding layers ≤ 768, so all use full factors.
+sahabose_max_full_factor_dim: 1024
+
+# Enable Bose curvature condensation (tail eigenvalue suppression).
+# Disabled by default for ablation — set true to activate.
+sahabose_enable_bose: false
+
+# Tail regularisation: tail_weight = 1 / lp_tail.
+# Must satisfy 1/lp_tail < 1/(min_head_eig + damping) to suppress tails.
+# With eigenvalues ~O(1) and damping=0.01: head_weight≈1, lp_tail=10 → 0.1 ✓
+sahabose_lp_tail: 10.0
+
+# Fraction of total spectral mass treated as the "head" (high-signal
+# eigendirections). Remaining (1 - mass_target) fraction is "tail".
+# 0.7 means top 70% spectral mass is head; 30% is suppressed tail.
+sahabose_mass_target: 0.7
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — Vanilla KFAC
+# Standard Kronecker-factored curvature approximation with no
+# Saha annealing (alpha fixed at 1.0) and no Bose condensation.
+# Same damping fix as SAHABOSE above.
+# -------------------------------------------------------------
+kfac_lr: 5.0e-6
+kfac_damping: 0.01
+kfac_update_freq: 20
+kfac_momentum: 0.9
+kfac_weight_decay: 0.01
+kfac_warmup_steps: 500
+kfac_max_full_factor_dim: 1024
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — Shampoo
+# Full-matrix preconditioned gradient descent using Kronecker
+# product approximations to the Adagrad accumulator.
+# -------------------------------------------------------------
+shampoo_lr: 5.0e-6
+shampoo_momentum: 0.9
+shampoo_weight_decay: 0.01
+
+# Steps between Shampoo preconditioner updates (matrix inversions)
+shampoo_update_freq: 20
+
+# Regularisation added to Shampoo factor diagonal before inversion
+shampoo_epsilon: 1.0e-4
+
+# Layers above this dimension use diagonal Shampoo factors
+shampoo_max_full_factor_dim: 1024

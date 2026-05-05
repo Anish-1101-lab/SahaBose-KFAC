@@ -1,0 +1,98 @@
+# =============================================================
+# AG News — LoRA fine-tuning optimizer benchmark
+# Script: scripts/ag_news.py
+#
+# Compares AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, EKFAC, and
+# Shampoo on 4-class news classification (World / Sports /
+# Business / Sci-Tech) using Gemma-2-9b with LoRA adapters.
+#
+# Usage:
+#   python scripts/ag_news.py --config configs/ag_news.yaml
+# =============================================================
+
+
+# -------------------------------------------------------------
+# General / run settings
+# -------------------------------------------------------------
+
+# HuggingFace model ID to fine-tune
+model_name: "google/gemma-2-9b"
+
+# Number of training samples to use (null = full dataset, ~120 000)
+dataset_size: null
+
+# Number of evaluation samples (null = full test set, ~7 600)
+eval_size: null
+
+# Max token length per example (longer sequences are truncated)
+max_length: 128
+
+# Number of full passes over the training data
+epochs: 1
+
+# Per-device batch size for both train and eval
+batch_size: 12
+
+# Base learning rate — used by AdamW and SGD directly;
+# second-order methods (KFAC / SAHABOSE / EKFAC / Shampoo)
+# declare their own learning rates in optimizer sections below
+learning_rate: 5.0e-6
+
+# Fraction of total steps used for linear LR warm-up (AdamW / SGD)
+warmup_ratio: 0.1
+
+# Gradient clipping max norm (0.0 disables clipping)
+max_grad_norm: 0.5
+
+# Random seed for dataset shuffling, model init, and training
+seed: 42
+
+# Root directory for per-optimizer checkpoints, logs, and plots
+output_dir: "./ag_news_lora_eval"
+
+
+# -------------------------------------------------------------
+# Optimizers to benchmark
+# List any subset — each is run sequentially on a fresh model.
+# Choices: adamw | sgd | vanilla | sahabose | ekfac | shampoo
+#   adamw        — AdamW (HuggingFace Trainer built-in)
+#   sgd          — SGD with momentum (Trainer built-in)
+#   vanilla      — Vanilla K-FAC (no annealing, no Bose)
+#   sahabose     — SAHABOSE-KFAC (Saha annealing + Bose condensation)
+#   ekfac        — Eigenvalue-corrected K-FAC
+#   shampoo      — Shampoo preconditioned SGD
+# -------------------------------------------------------------
+optimizers:
+  - "shampoo"
+
+
+# -------------------------------------------------------------
+# Weights & Biases logging (optional)
+# -------------------------------------------------------------
+
+# Set true to enable W&B run tracking
+use_wandb: false
+
+# W&B project name (only used when use_wandb is true)
+wandb_project: "sahabose-kfac-ag-news"
+
+
+# -------------------------------------------------------------
+# LoRA (Low-Rank Adaptation) — applied to q_proj and v_proj
+# LoRA reduces trainable parameters from billions to millions
+# by decomposing weight updates as W + alpha/r * A @ B.
+# -------------------------------------------------------------
+
+# Rank of the LoRA decomposition.
+# Higher r → more expressivity but more parameters.
+# Typical values: 4, 8, 16, 32.
+lora_r: 8
+
+# LoRA scaling factor. Effective adapter LR = (lora_alpha / lora_r) * lr.
+# Convention: set lora_alpha = 2 * lora_r for neutral scaling,
+# or lora_alpha = lora_r to match the original LoRA paper.
+lora_alpha: 16
+
+# Dropout probability applied to the LoRA adapter output.
+# Small values (0.05–0.10) help regularise low-rank adapters.
+lora_dropout: 0.05

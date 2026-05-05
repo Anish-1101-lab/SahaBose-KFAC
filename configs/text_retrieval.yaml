@@ -1,0 +1,158 @@
+# =============================================================
+# Text-Image Retrieval — SigLIP on Flickr30k
+# Script: scripts/text_retrieval.py
+#
+# Full fine-tunes Google SigLIP (sigmoid loss contrastive) on
+# Flickr30k and benchmarks optimizers on I2T/T2I Recall@1 and @10.
+# SigLIP replaces softmax contrastive loss with per-pair sigmoid,
+# enabling training without a global batch normalization step.
+#
+# Usage:
+#   python scripts/text_retrieval.py --config configs/text_retrieval.yaml
+# =============================================================
+
+
+# -------------------------------------------------------------
+# Run / General
+# -------------------------------------------------------------
+
+# Optimizers to benchmark in sequence (fresh model copy each time).
+# Choices: adamw | sgd | sahabose | kfac | ekfac | shampoo
+optimizers_to_run:
+  - "sgd"
+
+# Directory for per-optimizer checkpoints and results
+output_dir: "./text_retrieval_siglip_eval"
+
+# Random seed for reproducibility
+seed: 1
+
+
+# -------------------------------------------------------------
+# Model / Dataset
+# -------------------------------------------------------------
+
+# HuggingFace checkpoint for SigLIP (vision + text tower)
+siglip_checkpoint: "google/siglip-base-patch16-224"
+
+# HuggingFace dataset name (Flickr30k via AnyModal)
+dataset_name: "AnyModal/flickr30k"
+
+# Column name that holds the list of reference captions per image
+caption_field: "original_alt_text"
+
+# Max captions per image used as training pairs
+# (Flickr30k has 5 reference captions per image)
+captions_per_image: 5
+
+# Cap on training images. null uses the full training split (~29 000).
+max_train_samples: null
+
+# Number of validation images for recall evaluation
+max_val_samples: 200
+
+
+# -------------------------------------------------------------
+# Training loop
+# -------------------------------------------------------------
+
+# Number of full training epochs
+epochs: 1
+
+# Per-device training batch size.
+# SigLIP's sigmoid loss is computed over all pairs in the batch,
+# so larger batch sizes give a richer negative set.
+batch_size: 32
+
+# Per-device eval batch size for recall embedding computation
+eval_batch_size: 64
+
+# Mixed precision: "no" | "fp16" | "bf16"
+mixed_precision: "bf16"
+
+# Trainer logging interval in steps
+log_interval: 2
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — AdamW
+# -------------------------------------------------------------
+adamw_lr: 3.0e-5
+adamw_weight_decay: 0.01
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — SGD with Nesterov momentum
+# -------------------------------------------------------------
+sgd_lr: 3.0e-5
+sgd_momentum: 0.9
+sgd_weight_decay: 0.01
+
+# Enable Nesterov look-ahead momentum (generally improves convergence)
+sgd_nesterov: true
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — SAHABOSE-KFAC
+# Full second-order: Saha annealing + Bose tail condensation.
+#
+# Damping note: SigLIP activations are post-norm, so eigenvalues
+# are approximately O(1). The damping of 2.3 was chosen from a
+# prior sweep on this architecture; adjust if eigenvalue scale
+# differs (check diagnostics: mean_kappa, mean_log_det).
+# -------------------------------------------------------------
+sahabose_lr: 3.0e-6
+sahabose_damping: 2.3
+sahabose_update_freq: 50
+sahabose_momentum: 0.9
+sahabose_weight_decay: 0.01
+sahabose_warmup_steps: 500
+sahabose_max_full_factor_dim: 1024
+
+# Enable Bose curvature condensation (tail direction suppression)
+sahabose_enable_bose: true
+
+# Tail regularisation: tail_weight = 1/lp_tail.
+# With damping=2.3 and lp_tail=10: tail_weight=0.1 < head_weight≈0.3 ✓
+sahabose_lp_tail: 10.0
+
+# Fraction of spectral mass treated as "head" eigendirections
+sahabose_mass_target: 0.7
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — Vanilla KFAC
+# Standard K-FAC without Saha annealing or Bose condensation.
+# -------------------------------------------------------------
+kfac_lr: 3.0e-6
+kfac_damping: 2.3
+kfac_update_freq: 50
+kfac_momentum: 0.9
+kfac_weight_decay: 0.01
+kfac_warmup_steps: 500
+kfac_max_full_factor_dim: 1024
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — Shampoo
+# -------------------------------------------------------------
+shampoo_lr: 3.0e-6
+shampoo_momentum: 0.9
+shampoo_weight_decay: 0.01
+shampoo_update_freq: 50
+shampoo_epsilon: 1.0e-4
+shampoo_max_full_factor_dim: 1024
+
+
+# -------------------------------------------------------------
+# Optimizer hyperparameters — EKFAC
+# Eigenvalue-corrected K-FAC: rescales each Kronecker factor's
+# eigenvectors by the per-sample gradient variance for a more
+# accurate Fisher approximation than vanilla KFAC.
+# -------------------------------------------------------------
+ekfac_lr: 3.0e-6
+ekfac_momentum: 0.9
+ekfac_weight_decay: 0.01
+ekfac_update_freq: 50
+ekfac_epsilon: 1.0e-4
+ekfac_max_full_factor_dim: 1024

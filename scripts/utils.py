@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import types
 from atexit import register as register_atexit
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -17,6 +18,24 @@ from io import TextIOBase
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import yaml
+
+
+def load_config(path: str) -> types.SimpleNamespace:
+    """Load a YAML config file and return a SimpleNamespace for dot-style access.
+
+    Usage in scripts::
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--config", required=True)
+        args = load_config(parser.parse_args().config)
+        # Then use args.learning_rate, args.epochs, etc.
+    """
+    with open(path, "r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    if data is None:
+        data = {}
+    return types.SimpleNamespace(**data)
 
 
 def extract_loss_history(log_history: list[dict]) -> dict[str, list[float]]:
@@ -228,6 +247,7 @@ def save_json(path: Path, payload: dict):
 __all__ = [
     "enable_console_log",
     "extract_loss_history",
+    "load_config",
     "plot_loss_histories",
     "plot_two_panel_metrics",
     "prepare_run_dir",

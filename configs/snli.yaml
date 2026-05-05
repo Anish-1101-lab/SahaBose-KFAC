@@ -1,0 +1,97 @@
+# =============================================================
+# SNLI — LoRA fine-tuning optimizer benchmark
+# Script: scripts/snli.py
+#
+# Compares AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, EKFAC, and
+# Shampoo on 3-way natural language inference (entailment /
+# neutral / contradiction) using Gemma-2-9b with LoRA adapters.
+# Tracks clock time, peak memory, train loss, and eval loss.
+#
+# Usage:
+#   python scripts/snli.py --config configs/snli.yaml
+# =============================================================
+
+
+# -------------------------------------------------------------
+# General / run settings
+# -------------------------------------------------------------
+
+# HuggingFace model ID to fine-tune
+model_name: "google/gemma-2-9b"
+
+# Number of training samples (after filtering out label=-1 rows)
+dataset_size: 500
+
+# Number of evaluation samples (after filtering out label=-1 rows)
+eval_size: 100
+
+# Max token length; sequences longer than this are truncated
+max_length: 128
+
+# Number of full training epochs
+epochs: 1
+
+# Per-device batch size for both train and eval
+batch_size: 1
+
+# Shared learning rate used by AdamW and SGD;
+# second-order methods (KFAC / SAHABOSE / EKFAC / Shampoo) use
+# their own fixed learning rates baked into get_optimizer().
+learning_rate: 2.0e-4
+
+# Root directory for per-optimizer outputs and loss plots
+output_dir: "./snli_lora_eval"
+
+# Random seed for reproducibility
+seed: 42
+
+
+# -------------------------------------------------------------
+# Optimizers to benchmark
+# Each optimizer is run sequentially with a fresh model copy.
+# Choices: adamw | sgd | vanilla | sahabose | ekfac | shampoo
+# -------------------------------------------------------------
+optimizers:
+  - "adamw"
+  - "sgd"
+  - "vanilla"
+  - "sahabose"
+  - "ekfac"
+  - "shampoo"
+
+
+# -------------------------------------------------------------
+# Weights & Biases logging (optional)
+# -------------------------------------------------------------
+
+# Enable W&B experiment tracking
+use_wandb: false
+
+# W&B project name (only used when use_wandb is true)
+wandb_project: "sahabose-kfac-snli"
+
+
+# -------------------------------------------------------------
+# LoRA (Low-Rank Adaptation) — applied to q_proj and v_proj
+# Decomposes weight updates as W + (lora_alpha/lora_r) * A @ B,
+# reducing trainable parameters from billions to millions.
+# -------------------------------------------------------------
+
+# Rank of the LoRA decomposition.
+# Lower r → fewer parameters, more regularisation.
+lora_r: 8
+
+# LoRA scaling factor. Effective adapter contribution scales as
+# lora_alpha / lora_r. Setting lora_alpha = 2 * lora_r is common.
+lora_alpha: 16
+
+# Dropout on the LoRA adapter outputs (regularisation)
+lora_dropout: 0.05
+
+
+# -------------------------------------------------------------
+# Miscellaneous
+# -------------------------------------------------------------
+
+# Save the trained model adapter weights after the final run
+save_model: false

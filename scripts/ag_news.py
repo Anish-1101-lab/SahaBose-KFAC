@@ -20,7 +20,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from datasets import load_dataset
 from peft import LoraConfig, TaskType, get_peft_model
-from utils import extract_loss_history, plot_loss_histories
+from utils import extract_loss_history, load_config, plot_loss_histories
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
@@ -904,25 +904,6 @@ class SahaboseKFAC(optim.Optimizer):
         param.data.add_(buf, alpha=-group["lr"])
 
 
-class Args:
-    model_name = "google/gemma-2-9b"
-    dataset_size = None
-    eval_size = None
-    max_length = 128
-    epochs = 1
-    batch_size = 12
-    learning_rate = 5e-6
-    warmup_ratio = 0.1
-    max_grad_norm = 0.5
-    # LoRA
-    lora_r = 8
-    lora_alpha = 16
-    lora_dropout = 0.05
-    output_dir = "./ag_news_lora_eval_shampoo"
-    seed = 42
-    optimizers = ["shampoo"]
-    use_wandb = False
-    wandb_project = "sahabose-kfac-ag-news"
 
 
 class AdapterCheckpointCallback(TrainerCallback):
@@ -1303,7 +1284,11 @@ def run_training_for_optimizer(
 
 
 def main():
-    args = Args()
+    import argparse
+    parser = argparse.ArgumentParser(description="AG News LoRA optimizer benchmark")
+    parser.add_argument("--config", required=True, metavar="PATH",
+                        help="Path to YAML config file (e.g. configs/ag_news.yaml)")
+    args = load_config(parser.parse_args().config)
     os.makedirs(args.output_dir, exist_ok=True)
     torch.manual_seed(args.seed)
 

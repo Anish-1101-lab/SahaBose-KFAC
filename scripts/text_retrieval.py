@@ -18,7 +18,9 @@ from torch.utils.data import Dataset
 from transformers import SiglipModel, SiglipProcessor, Trainer, TrainerCallback, TrainingArguments
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.dirname(__file__))
 from sahabose_kfac import SahaboseKFAC
+from utils import load_config
 
 # ==============================================================================
 # CONFIG
@@ -494,6 +496,80 @@ def run_training_for_optimizer(
 
 
 def main():
+    import argparse as _argparse
+    _p = _argparse.ArgumentParser(description="SigLIP text-image retrieval on Flickr30k")
+    _p.add_argument("--config", required=True, metavar="PATH",
+                    help="Path to YAML config file (e.g. configs/text_retrieval.yaml)")
+    _cfg = load_config(_p.parse_args().config)
+
+    # Inject config values into module-level constants so all
+    # helper functions and the SiglipTrainer class pick them up.
+    global OPTIMIZERS_TO_RUN, OUTPUT_DIR, SEED
+    global SIGLIP_CHECKPOINT, DATASET_NAME, CAPTION_FIELD, CAPTIONS_PER_IMAGE
+    global MAX_TRAIN_SAMPLES, MAX_VAL_SAMPLES
+    global EPOCHS, BATCH_SIZE, EVAL_BATCH_SIZE, MIXED_PRECISION, LOG_INTERVAL
+    global ADAMW_LR, ADAMW_WEIGHT_DECAY
+    global SGD_LR, SGD_MOMENTUM, SGD_WEIGHT_DECAY, SGD_NESTEROV
+    global SAHABOSE_LR, SAHABOSE_DAMPING, SAHABOSE_UPDATE_FREQ, SAHABOSE_MOMENTUM
+    global SAHABOSE_WEIGHT_DECAY, SAHABOSE_WARMUP_STEPS, SAHABOSE_MAX_FULL_FACTOR_DIM
+    global SAHABOSE_ENABLE_BOSE, SAHABOSE_LP_TAIL, SAHABOSE_MASS_TARGET
+    global KFAC_LR, KFAC_DAMPING, KFAC_UPDATE_FREQ, KFAC_MOMENTUM, KFAC_WEIGHT_DECAY
+    global KFAC_WARMUP_STEPS, KFAC_MAX_FULL_FACTOR_DIM
+    global SHAMPOO_LR, SHAMPOO_MOMENTUM, SHAMPOO_WEIGHT_DECAY, SHAMPOO_UPDATE_FREQ
+    global SHAMPOO_EPSILON, SHAMPOO_MAX_FULL_FACTOR_DIM
+    global EKFAC_LR, EKFAC_MOMENTUM, EKFAC_WEIGHT_DECAY, EKFAC_UPDATE_FREQ
+    global EKFAC_EPSILON, EKFAC_MAX_FULL_FACTOR_DIM
+
+    OPTIMIZERS_TO_RUN          = _cfg.optimizers_to_run
+    OUTPUT_DIR                 = _cfg.output_dir
+    SEED                       = _cfg.seed
+    SIGLIP_CHECKPOINT          = _cfg.siglip_checkpoint
+    DATASET_NAME               = _cfg.dataset_name
+    CAPTION_FIELD              = _cfg.caption_field
+    CAPTIONS_PER_IMAGE         = _cfg.captions_per_image
+    MAX_TRAIN_SAMPLES          = _cfg.max_train_samples
+    MAX_VAL_SAMPLES            = _cfg.max_val_samples
+    EPOCHS                     = _cfg.epochs
+    BATCH_SIZE                 = _cfg.batch_size
+    EVAL_BATCH_SIZE            = _cfg.eval_batch_size
+    MIXED_PRECISION            = _cfg.mixed_precision
+    LOG_INTERVAL               = _cfg.log_interval
+    ADAMW_LR                   = _cfg.adamw_lr
+    ADAMW_WEIGHT_DECAY         = _cfg.adamw_weight_decay
+    SGD_LR                     = _cfg.sgd_lr
+    SGD_MOMENTUM               = _cfg.sgd_momentum
+    SGD_WEIGHT_DECAY           = _cfg.sgd_weight_decay
+    SGD_NESTEROV               = _cfg.sgd_nesterov
+    SAHABOSE_LR                = _cfg.sahabose_lr
+    SAHABOSE_DAMPING           = _cfg.sahabose_damping
+    SAHABOSE_UPDATE_FREQ       = _cfg.sahabose_update_freq
+    SAHABOSE_MOMENTUM          = _cfg.sahabose_momentum
+    SAHABOSE_WEIGHT_DECAY      = _cfg.sahabose_weight_decay
+    SAHABOSE_WARMUP_STEPS      = _cfg.sahabose_warmup_steps
+    SAHABOSE_MAX_FULL_FACTOR_DIM = _cfg.sahabose_max_full_factor_dim
+    SAHABOSE_ENABLE_BOSE       = _cfg.sahabose_enable_bose
+    SAHABOSE_LP_TAIL           = _cfg.sahabose_lp_tail
+    SAHABOSE_MASS_TARGET       = _cfg.sahabose_mass_target
+    KFAC_LR                    = _cfg.kfac_lr
+    KFAC_DAMPING               = _cfg.kfac_damping
+    KFAC_UPDATE_FREQ           = _cfg.kfac_update_freq
+    KFAC_MOMENTUM              = _cfg.kfac_momentum
+    KFAC_WEIGHT_DECAY          = _cfg.kfac_weight_decay
+    KFAC_WARMUP_STEPS          = _cfg.kfac_warmup_steps
+    KFAC_MAX_FULL_FACTOR_DIM   = _cfg.kfac_max_full_factor_dim
+    SHAMPOO_LR                 = _cfg.shampoo_lr
+    SHAMPOO_MOMENTUM           = _cfg.shampoo_momentum
+    SHAMPOO_WEIGHT_DECAY       = _cfg.shampoo_weight_decay
+    SHAMPOO_UPDATE_FREQ        = _cfg.shampoo_update_freq
+    SHAMPOO_EPSILON            = _cfg.shampoo_epsilon
+    SHAMPOO_MAX_FULL_FACTOR_DIM = _cfg.shampoo_max_full_factor_dim
+    EKFAC_LR                   = _cfg.ekfac_lr
+    EKFAC_MOMENTUM             = _cfg.ekfac_momentum
+    EKFAC_WEIGHT_DECAY         = _cfg.ekfac_weight_decay
+    EKFAC_UPDATE_FREQ          = _cfg.ekfac_update_freq
+    EKFAC_EPSILON              = _cfg.ekfac_epsilon
+    EKFAC_MAX_FULL_FACTOR_DIM  = _cfg.ekfac_max_full_factor_dim
+
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     torch.manual_seed(SEED)
     if torch.cuda.is_available():

@@ -33,33 +33,15 @@ if SRC_ROOT not in sys.path:
     sys.path.insert(0, SRC_ROOT)
 
 from sahabose_kfac import SahaboseKFAC
-from utils import extract_loss_history, plot_loss_histories
+from utils import extract_loss_history, load_config, plot_loss_histories
 
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate LoRA on SNLI (Optimizers Comparison)")
-    parser.add_argument("--model-name", type=str, default="google/gemma-2-9b")
-    parser.add_argument("--dataset-size", type=int, default=500, help="Train size")
-    parser.add_argument("--eval-size", type=int, default=100, help="Eval size")
-    parser.add_argument("--max-length", type=int, default=128)
-    parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--batch-size", type=int, default=1)
-    parser.add_argument("--learning-rate", type=float, default=2e-4)
-
-    # LoRA config
-    parser.add_argument("--lora-r", type=int, default=8)
-    parser.add_argument("--lora-alpha", type=int, default=16)
-    parser.add_argument("--lora-dropout", type=float, default=0.05)
-
-    parser.add_argument("--output-dir", type=str, default="./snli_lora_eval")
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--use-wandb", action="store_true", help="Log to wandb")
-    parser.add_argument("--wandb-project", type=str, default="sahabose-kfac-snli")
-    parser.add_argument("--optimizers", nargs="+", default=["adamw", "sgd", "vanilla", "sahabose", "ekfac", "shampoo"],
-                        help="List of optimizers to run (e.g., 'vanilla' 'sahabose')")
-    parser.add_argument("--save-model", action="store_true", help="Save the model after training")
-    return parser.parse_args()
+    parser.add_argument("--config", required=True, metavar="PATH",
+                        help="Path to YAML config file (e.g. configs/snli.yaml)")
+    return load_config(parser.parse_args().config)
 
 
 class MemoryTrackingCallback(TrainerCallback):

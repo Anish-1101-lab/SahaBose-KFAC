@@ -11,6 +11,7 @@ sentencepiece>=0.1.99
 
 # Utilities used in repo scripts
 tiktoken>=0.5.0
+pyyaml>=6.0
 
 # Profiling trace viewer (for tooling/profiling)
 tensorboard>=2.14.0

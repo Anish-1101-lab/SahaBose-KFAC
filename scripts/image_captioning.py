@@ -22,7 +22,9 @@ from transformers import (
 )
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.dirname(__file__))
 from sahabose_kfac import SahaboseKFAC
+from utils import load_config
 
 # ==============================================================================
 # ARGS
@@ -33,106 +35,11 @@ def parse_args():
     p = argparse.ArgumentParser(
         description="Fine-tune BLIP on Flickr30k (full fine-tune)"
     )
-
-    # Run
     p.add_argument(
-        "--optimizers",
-        nargs="+",
-        default=["sgd"],
-        choices=["adamw", "sgd", "sahabose", "kfac", "shampoo"],
-        help="One or more optimizers to benchmark",
+        "--config", required=True, metavar="PATH",
+        help="Path to YAML config file (e.g. configs/image_captioning.yaml)",
     )
-    p.add_argument("--output-dir", default="./image_captioning_results")
-    p.add_argument("--seed", type=int, default=1)
-
-    # Model / dataset
-    p.add_argument(
-        "--model-checkpoint", default="Salesforce/blip-image-captioning-base"
-    )
-    p.add_argument("--dataset-name", default="AnyModal/flickr30k")
-    p.add_argument("--caption-field", default="original_alt_text")
-    p.add_argument("--captions-per-image", type=int, default=5)
-    p.add_argument(
-        "--max-train-samples",
-        type=int,
-        default=None,
-        help="Cap on training images (None = use all)",
-    )
-    p.add_argument("--max-val-samples", type=int, default=500)
-    p.add_argument("--max-caption-length", type=int, default=64)
-
-    # Training loop
-    p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--batch-size", type=int, default=32)
-    p.add_argument("--eval-batch-size", type=int, default=16)
-    p.add_argument("--grad-accum", type=int, default=3)
-    p.add_argument("--mixed-precision", choices=["no", "fp16", "bf16"], default="bf16")
-    p.add_argument("--log-interval", type=int, default=1)
-    p.add_argument("--num-workers", type=int, default=min(4, os.cpu_count() or 1))
-    p.add_argument(
-        "--no-pin-memory",
-        action="store_true",
-        help="Disable DataLoader pin_memory (useful on CPU or MPS)",
-    )
-
-    # Generation / BLEU eval
-    p.add_argument(
-        "--eval-gen-samples",
-        type=int,
-        default=200,
-        help="Number of val images to decode for BLEU scoring",
-    )
-    p.add_argument("--max-new-tokens", type=int, default=30)
-    p.add_argument("--num-beams", type=int, default=3)
-
-    # AdamW
-    p.add_argument("--adamw-lr", type=float, default=2e-5)
-    p.add_argument("--adamw-weight-decay", type=float, default=0.01)
-
-    # SGD
-    p.add_argument("--sgd-lr", type=float, default=2e-5)
-    p.add_argument("--sgd-momentum", type=float, default=0.9)
-    p.add_argument("--sgd-weight-decay", type=float, default=0.01)
-    p.add_argument(
-        "--no-sgd-nesterov",
-        action="store_true",
-        help="Disable Nesterov momentum for SGD",
-    )
-
-    # SAHABOSE-KFAC
-    p.add_argument("--sahabose-lr", type=float, default=5e-6)
-    p.add_argument("--sahabose-damping", type=float, default=0.01)
-    p.add_argument("--sahabose-update-freq", type=int, default=20)
-    p.add_argument("--sahabose-momentum", type=float, default=0.9)
-    p.add_argument("--sahabose-weight-decay", type=float, default=0.01)
-    p.add_argument("--sahabose-warmup-steps", type=int, default=500)
-    p.add_argument("--sahabose-max-full-factor-dim", type=int, default=1024)
-    p.add_argument(
-        "--sahabose-enable-bose",
-        action="store_true",
-        help="Enable Bose curvature condensation (off by default for ablation)",
-    )
-    p.add_argument("--sahabose-lp-tail", type=float, default=10.0)
-    p.add_argument("--sahabose-mass-target", type=float, default=0.7)
-
-    # Vanilla KFAC (SAHABOSE with Bose disabled)
-    p.add_argument("--kfac-lr", type=float, default=5e-6)
-    p.add_argument("--kfac-damping", type=float, default=0.01)
-    p.add_argument("--kfac-update-freq", type=int, default=20)
-    p.add_argument("--kfac-momentum", type=float, default=0.9)
-    p.add_argument("--kfac-weight-decay", type=float, default=0.01)
-    p.add_argument("--kfac-warmup-steps", type=int, default=500)
-    p.add_argument("--kfac-max-full-factor-dim", type=int, default=1024)
-
-    # Shampoo
-    p.add_argument("--shampoo-lr", type=float, default=5e-6)
-    p.add_argument("--shampoo-momentum", type=float, default=0.9)
-    p.add_argument("--shampoo-weight-decay", type=float, default=0.01)
-    p.add_argument("--shampoo-update-freq", type=int, default=20)
-    p.add_argument("--shampoo-epsilon", type=float, default=1e-4)
-    p.add_argument("--shampoo-max-full-factor-dim", type=int, default=1024)
-
-    return p.parse_args()
+    return load_config(p.parse_args().config)
 
 
 # ==============================================================================
