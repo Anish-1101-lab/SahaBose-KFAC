@@ -38,6 +38,9 @@ from utils import extract_loss_history, load_config, plot_loss_histories
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 def parse_args():
+    # All hyperparameters (model, dataset sizes, LoRA, optimizers list, W&B settings)
+    # are loaded from a YAML config. Edit configs/snli.yaml instead of this function.
+    # The returned SimpleNamespace is used throughout as `args.xxx`.
     parser = argparse.ArgumentParser(description="Evaluate LoRA on SNLI (Optimizers Comparison)")
     parser.add_argument("--config", required=True, metavar="PATH",
                         help="Path to YAML config file (e.g. configs/snli.yaml)")
@@ -75,6 +78,9 @@ def format_snli_for_clm(examples, tokenizer, max_length: int = 128):
     return tokenized
 
 def get_optimizer(opt_name, model, args):
+    # All second-order optimizers use args.learning_rate (from the config's
+    # `learning_rate` field) as their base LR. Returning None for AdamW/SGD
+    # delegates optimizer creation to HuggingFace Trainer via TrainingArguments.
     if opt_name.lower() == "adamw":
         return None
     elif opt_name.lower() == "sgd":

@@ -1074,6 +1074,9 @@ def compute_accuracy(model, eval_dataloader, tokenizer, device, label_words):
 
 
 def get_optimizer(opt_name, model, args):
+    # All second-order optimizers inherit args.learning_rate as their base LR.
+    # Returning None tells HuggingFace Trainer to use its own built-in optimizer
+    # (adamw_torch for AdamW, sgd for SGD) controlled via TrainingArguments.
     if opt_name.lower() == "adamw":
         return None
     elif opt_name.lower() == "sgd":
@@ -1284,11 +1287,23 @@ def run_training_for_optimizer(
 
 
 def main():
+    # ------------------------------------------------------------------
+    # Config loading — all hyperparameters come from the YAML file.
+    # Edit configs/ag_news.yaml to change model, dataset, LoRA, or
+    # optimizer settings without touching this script.
+    # ------------------------------------------------------------------
     import argparse
     parser = argparse.ArgumentParser(description="AG News LoRA optimizer benchmark")
     parser.add_argument("--config", required=True, metavar="PATH",
                         help="Path to YAML config file (e.g. configs/ag_news.yaml)")
     args = load_config(parser.parse_args().config)
+
+    # args fields used throughout:
+    #   args.model_name, args.dataset_size, args.eval_size, args.max_length
+    #   args.epochs, args.batch_size, args.learning_rate (AdamW/SGD base LR)
+    #   args.warmup_ratio, args.max_grad_norm, args.seed, args.output_dir
+    #   args.optimizers (list), args.use_wandb, args.wandb_project
+    #   args.lora_r, args.lora_alpha, args.lora_dropout
     os.makedirs(args.output_dir, exist_ok=True)
     torch.manual_seed(args.seed)
 
@@ -1305,10 +1320,17 @@ def main():
 
     bf16 = device.type == "cuda"
 
+    # ------------------------------------------------------------------
+    # Tokenizer — pad token must exist for DataCollatorForLanguageModeling
+    # ------------------------------------------------------------------
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
+    # ------------------------------------------------------------------
+    # Dataset — AG News has 4 classes: World, Sports, Business, Sci/Tech.
+    # args.dataset_size / args.eval_size cap the splits for quick runs.
+    # ------------------------------------------------------------------
     print("Loading AG News (sh0416/ag_news)...")
     dataset = load_dataset("sh0416/ag_news")
     dataset_train = dataset["train"]
@@ -1325,6 +1347,8 @@ def main():
 
     print(f"Train size: {len(dataset_train)}, Eval size: {len(dataset_eval)}")
 
+    # Tokenize: each example is formatted as a CLM prompt ending with the label word.
+    # Accuracy is computed by comparing logits over the 4 label tokens at that position.
     tokenized_train = dataset_train.map(
         lambda ex: format_ag_news_for_clm(ex, tokenizer, max_length=args.max_length),
         batched=True,
@@ -1336,8 +1360,14 @@ def main():
         remove_columns=dataset_eval.column_names,
     )
 
+    # mlm=False: causal LM (next-token prediction), not masked LM
     data_collator = DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False)
 
+    # ------------------------------------------------------------------
+    # LoRA model factory — called fresh for each optimizer so weights
+    # are never shared between runs (fair comparison).
+    # LoRA rank/alpha/dropout come from args.lora_r/lora_alpha/lora_dropout.
+    # ------------------------------------------------------------------
     def get_lora_model():
         model = AutoModelForCausalLM.from_pretrained(
             args.model_name, torch_dtype=torch.float32, attn_implementation="sdpa"
@@ -1351,6 +1381,10 @@ def main():
         )
         return get_peft_model(model, lora_config)
 
+    # ------------------------------------------------------------------
+    # Training loop — each optimizer runs independently on a fresh model.
+    # Memory is explicitly freed between runs to avoid OOM on large models.
+    # ------------------------------------------------------------------
     results = {}
     for opt_name in args.optimizers:
         model = get_lora_model()

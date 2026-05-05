@@ -38,6 +38,9 @@ from utils import extract_loss_history, load_config, plot_loss_histories
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 def parse_args():
+    # All hyperparameters (model, dataset sizes, LoRA, LR, W&B settings) are
+    # loaded from a YAML config. Edit configs/squad.yaml instead of this function.
+    # The returned SimpleNamespace exposes every key as args.xxx throughout the script.
     parser = argparse.ArgumentParser(description="Evaluate LoRA on SQuAD (Optimizers Comparison)")
     parser.add_argument("--config", required=True, metavar="PATH",
                         help="Path to YAML config file (e.g. configs/squad.yaml)")
@@ -69,6 +72,9 @@ def format_squad_for_clm(examples, tokenizer, max_length: int = 128):
     return tokenized
 
 def get_optimizer(opt_name, model, args):
+    # All second-order methods take args.learning_rate as their base LR (from
+    # the config's `learning_rate` field). Returning None for AdamW/SGD lets
+    # HuggingFace Trainer build the optimizer from TrainingArguments instead.
     if opt_name == "AdamW":
         return None
     elif opt_name == "SGD":

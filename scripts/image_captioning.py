@@ -28,6 +28,9 @@ from utils import load_config
 
 # ==============================================================================
 # ARGS
+# All hyperparameters live in a YAML config file (see configs/image_captioning.yaml).
+# parse_args() reads --config and returns a SimpleNamespace so the rest of the
+# script can use args.batch_size, args.adamw_lr, args.sahabose_damping, etc.
 # ==============================================================================
 
 
@@ -288,6 +291,12 @@ def build_model(device: torch.device, bf16: bool, args):
 
 
 def get_optimizer(opt_name: str, model, args):
+    # Each branch reads its own prefixed config keys:
+    #   adamw_*    → AdamW via torch.optim
+    #   sgd_*      → SGD with Nesterov momentum (no_sgd_nesterov flips nesterov=False)
+    #   sahabose_* → full SAHABOSE-KFAC (Saha annealing + optional Bose condensation)
+    #   kfac_*     → Vanilla KFAC (enable_bose always False)
+    #   shampoo_*  → Shampoo preconditioned SGD
     trainable = [p for p in model.parameters() if p.requires_grad]
     if opt_name == "adamw":
         return torch.optim.AdamW(
@@ -320,6 +329,7 @@ def get_optimizer(opt_name: str, model, args):
             diagnostics_interval=args.sahabose_update_freq,
         )
     if opt_name == "kfac":
+        # Vanilla KFAC: Bose condensation always disabled; alpha fixed at 1.0
         return SahaboseKFAC(
             model,
             lr=args.kfac_lr,

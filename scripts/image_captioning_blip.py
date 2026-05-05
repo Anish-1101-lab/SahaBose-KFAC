@@ -50,7 +50,11 @@ from sahabose_kfac import (
 from utils import load_config, prepare_run_dir
 
 # ============================================================================
-# CONFIG
+# CONFIG — module-level defaults
+# These constants are placeholders only. At runtime, main() loads the YAML
+# specified via --config and overwrites every constant listed here using
+# `global` declarations, so edits here have no effect when the script is
+# invoked normally. Change values in configs/image_captioning_blip.yaml.
 # ============================================================================
 
 OPTIMIZERS_TO_RUN = ["adamw", "sahabose", "kfac", "shampoo"]
@@ -520,6 +524,9 @@ class CaptionMetricsCallback(TrainerCallback):
         return control
 
 def build_optimizer(model, opt_name: str):
+    # All *_LR, *_DAMPING, *_UPDATE_FREQ, etc. are module-level constants that
+    # were overwritten from the YAML config by main() before this is called.
+    # To change any value, edit configs/image_captioning_blip.yaml.
     coverage_summary = audit_sahabose_coverage_blip(model)
 
     if opt_name == "adamw":

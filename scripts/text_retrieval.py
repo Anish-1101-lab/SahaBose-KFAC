@@ -23,7 +23,11 @@ from sahabose_kfac import SahaboseKFAC
 from utils import load_config
 
 # ==============================================================================
-# CONFIG
+# CONFIG — module-level defaults
+# These constants are placeholders only. At runtime, main() loads the YAML
+# specified via --config and overwrites every constant here using `global`
+# declarations before any helper function or class method runs.
+# To change values, edit configs/text_retrieval.yaml — not this block.
 # ==============================================================================
 
 OPTIMIZERS_TO_RUN = ["sgd"]
@@ -397,6 +401,10 @@ class SiglipTrainer(Trainer):
 
 
 def build_training_args(opt_name: str, run_dir: str) -> TrainingArguments:
+    # All *_LR, EPOCHS, BATCH_SIZE, etc. are module-level constants injected
+    # from the YAML config by main() before this function is first called.
+    # Second-order methods (sahabose/kfac/ekfac/shampoo) use a constant LR
+    # schedule — cosine decay would kill curvature benefit on short runs.
     params = inspect.signature(TrainingArguments.__init__).parameters
     eval_key = "evaluation_strategy" if "evaluation_strategy" in params else "eval_strategy"
     is_second_order = opt_name in {"sahabose", "kfac", "ekfac", "shampoo"}
