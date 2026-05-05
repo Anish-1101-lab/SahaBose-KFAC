@@ -66,6 +66,59 @@ wandb_project: "sahabose-kfac-squad"
 
 
 # -------------------------------------------------------------
+# Optimizers to benchmark
+# Each is run sequentially on a fresh model copy.
+# Choices: AdamW | SGD | Vanilla KFAC | SAHABOSE-KFAC | EKFAC | Shampoo
+# -------------------------------------------------------------
+optimizers:
+  - "AdamW"
+  - "SGD"
+  - "Vanilla KFAC"
+  - "SAHABOSE-KFAC"
+  - "EKFAC"
+  - "Shampoo"
+
+
+# -------------------------------------------------------------
+# Per-optimizer hyperparameters
+# `learning_rate` (top-level) is used as the base LR for all.
+# enable_bose is definitional: always False for vanilla, True for sahabose.
+# -------------------------------------------------------------
+
+vanilla:
+  update_freq: 10
+  damping: 1.0e-4
+  momentum: 0.9
+  weight_decay: 0.0
+  warmup_steps: 0
+  trainable_only: true
+
+sahabose:
+  update_freq: 10
+  damping: 1.0e-4
+  lp_tail: 10.0
+  mass_target: 0.7
+  momentum: 0.9
+  weight_decay: 0.0
+  alpha_min: 0.3
+  alpha_max: 1.0
+  warmup_steps: 1000
+  trainable_only: true
+
+ekfac:
+  momentum: 0.9
+  update_freq: 50
+  epsilon: 1.0e-4
+  max_full_factor_dim: 1024
+  trainable_only: true
+
+shampoo:
+  momentum: 0.9
+  update_freq: 50
+  max_full_factor_dim: 1024
+
+
+# -------------------------------------------------------------
 # LoRA (Low-Rank Adaptation) — applied to q_proj and v_proj
 # SQuAD is a token-prediction task so LoRA on attention
 # projections is effective for adapting the language head.

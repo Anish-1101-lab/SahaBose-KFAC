@@ -79,60 +79,56 @@ def get_optimizer(opt_name, model, args):
         return None
     elif opt_name == "Shampoo":
         from optims import Shampoo
+        cfg = getattr(args, "shampoo", {})
         trainable_params = [p for p in model.parameters() if p.requires_grad]
         return Shampoo(
-            trainable_params, 
-            lr=args.learning_rate, 
-            momentum=0.9, 
-            update_freq=50, 
-            max_full_factor_dim=1024
+            trainable_params,
+            lr=args.learning_rate,
+            momentum=cfg.get("momentum", 0.9),
+            update_freq=cfg.get("update_freq", 50),
+            max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
         )
     elif opt_name == "EKFAC":
         from optims import EKFAC
+        cfg = getattr(args, "ekfac", {})
         return EKFAC(
             model,
             lr=args.learning_rate,
-            momentum=0.9,
-            update_freq=50,
-            epsilon=1e-4,
-            max_full_factor_dim=1024,
-            trainable_only=True,
+            momentum=cfg.get("momentum", 0.9),
+            update_freq=cfg.get("update_freq", 50),
+            epsilon=cfg.get("epsilon", 1e-4),
+            max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
+            trainable_only=cfg.get("trainable_only", True),
         )
     elif opt_name == "Vanilla KFAC":
-        # Vanilla KFAC: standard inversion, no Saha annealing, no Bose
+        cfg = getattr(args, "vanilla", {})
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=10,
-            damping=1e-4,
-            lp_tail=10.0,            # unused (enable_bose=False) but kept sane
-            mass_target=0.7,         # unused (enable_bose=False) but kept sane
-            momentum=0.9,
-            weight_decay=0.0,
+            update_freq=cfg.get("update_freq", 10),
+            damping=cfg.get("damping", 1e-4),
+            momentum=cfg.get("momentum", 0.9),
+            weight_decay=cfg.get("weight_decay", 0.0),
             enable_bose=False,
-            alpha_min=1.0,           # no annealing for vanilla
-            alpha_max=1.0,
-            warmup_steps=0,
-            trainable_only=True,
+            warmup_steps=cfg.get("warmup_steps", 0),
+            trainable_only=cfg.get("trainable_only", True),
         )
     elif opt_name == "SAHABOSE-KFAC":
-        # SAHABOSE-KFAC: full Saha annealing + Bose condensation.
-        # lp_tail=0.01 gave tail_weight=100 >> head_weight~1 (inverted BOSE).
-        # lp_tail=10.0 → tail_weight=0.1 < head_weight~1/(eig+1e-4)≈1 for eig~1 ✓
+        cfg = getattr(args, "sahabose", {})
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=10,
-            damping=1e-4,
-            lp_tail=10.0,            # tail_weight=0.1 < typical head_weight~1 ✓
-            mass_target=0.7,         # 30% eigenvalues suppressed as tail
-            momentum=0.9,
-            weight_decay=0.0,
+            update_freq=cfg.get("update_freq", 10),
+            damping=cfg.get("damping", 1e-4),
+            lp_tail=cfg.get("lp_tail", 10.0),
+            mass_target=cfg.get("mass_target", 0.7),
+            momentum=cfg.get("momentum", 0.9),
+            weight_decay=cfg.get("weight_decay", 0.0),
             enable_bose=True,
-            alpha_min=0.3,
-            alpha_max=1.0,
-            warmup_steps=1000,
-            trainable_only=True,
+            alpha_min=cfg.get("alpha_min", 0.3),
+            alpha_max=cfg.get("alpha_max", 1.0),
+            warmup_steps=cfg.get("warmup_steps", 1000),
+            trainable_only=cfg.get("trainable_only", True),
         )
     return None
 
@@ -310,7 +306,7 @@ def main():
         peft_model.print_trainable_parameters()
         return peft_model
 
-    optimizers_to_run = ["AdamW", "SGD", "Vanilla KFAC", "SAHABOSE-KFAC", "EKFAC", "Shampoo"]
+    optimizers_to_run = args.optimizers
     results = {}
 
     for opt_name in optimizers_to_run:

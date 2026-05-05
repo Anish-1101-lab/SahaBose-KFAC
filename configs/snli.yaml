@@ -90,6 +90,51 @@ lora_dropout: 0.05
 
 
 # -------------------------------------------------------------
+# Per-optimizer hyperparameters
+# Each key must match the name used in the `optimizers` list.
+# `learning_rate` (top-level) is used as the base LR for all.
+# -------------------------------------------------------------
+
+vanilla:
+  update_freq: 50
+  damping: 0.01
+  momentum: 0.9
+  weight_decay: 0.0
+  enable_diagnostics: true
+  diagnostics_interval: 100
+  diagnostics_print: true
+  warmup_steps: 0
+  trainable_only: true
+
+sahabose:
+  update_freq: 50
+  damping: 0.01
+  lp_tail: 10.0
+  mass_target: 0.7
+  momentum: 0.9
+  weight_decay: 0.0
+  enable_diagnostics: true
+  diagnostics_interval: 100
+  diagnostics_print: true
+  alpha_min: 0.3
+  alpha_max: 1.0
+  warmup_steps: 500
+  trainable_only: true
+
+ekfac:
+  momentum: 0.9
+  update_freq: 50
+  epsilon: 1.0e-4
+  max_full_factor_dim: 1024
+  trainable_only: true
+
+shampoo:
+  momentum: 0.9
+  update_freq: 50
+  max_full_factor_dim: 1024
+
+
+# -------------------------------------------------------------
 # Miscellaneous
 # -------------------------------------------------------------
 

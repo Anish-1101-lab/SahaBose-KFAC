@@ -67,6 +67,55 @@ optimizers:
 
 
 # -------------------------------------------------------------
+# Per-optimizer hyperparameters
+# `learning_rate` (top-level) is used as the base LR for all.
+# enable_bose is definitional: always False for vanilla, True for sahabose.
+# -------------------------------------------------------------
+
+vanilla:
+  update_freq: 10
+  damping: 1.0e-4
+  momentum: 0.9
+  weight_decay: 0.0
+  enable_diagnostics: true
+  diagnostics_interval: 10
+  diagnostics_print: false
+  warmup_steps: 0
+  trainable_only: true
+
+sahabose:
+  update_freq: 10
+  damping: 1.0e-4
+  lp_tail: 10.0
+  mass_target: 0.7
+  momentum: 0.9
+  weight_decay: 0.0
+  enable_diagnostics: true
+  diagnostics_interval: 10
+  diagnostics_print: false
+  alpha_min: 0.3
+  alpha_max: 1.0
+  warmup_steps: 1000
+  trainable_only: true
+
+ekfac:
+  momentum: 0.9
+  update_freq: 50
+  epsilon: 1.0e-4
+  max_full_factor_dim: 1024
+  trainable_only: true
+  enable_diagnostics: true
+  diagnostics_interval: 1
+
+shampoo:
+  momentum: 0.9
+  update_freq: 50
+  max_full_factor_dim: 1024
+  enable_diagnostics: true
+  diagnostics_interval: 1
+
+
+# -------------------------------------------------------------
 # Weights & Biases logging (optional)
 # -------------------------------------------------------------
 

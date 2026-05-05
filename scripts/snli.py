@@ -85,58 +85,62 @@ def get_optimizer(opt_name, model, args):
         return None
     elif opt_name.lower() == "shampoo":
         from optims import Shampoo
+        cfg = getattr(args, "shampoo", {})
         trainable_params = [p for p in model.parameters() if p.requires_grad]
         return Shampoo(
-            trainable_params, 
-            lr=args.learning_rate, 
-            momentum=0.9, 
-            update_freq=50, 
-            max_full_factor_dim=1024
+            trainable_params,
+            lr=args.learning_rate,
+            momentum=cfg.get("momentum", 0.9),
+            update_freq=cfg.get("update_freq", 50),
+            max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
         )
     elif opt_name.lower() == "ekfac":
         from optims import EKFAC
+        cfg = getattr(args, "ekfac", {})
         return EKFAC(
             model,
             lr=args.learning_rate,
-            momentum=0.9,
-            update_freq=50,
-            epsilon=1e-4,
-            max_full_factor_dim=1024,
-            trainable_only=True,
+            momentum=cfg.get("momentum", 0.9),
+            update_freq=cfg.get("update_freq", 50),
+            epsilon=cfg.get("epsilon", 1e-4),
+            max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
+            trainable_only=cfg.get("trainable_only", True),
         )
     elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
+        cfg = getattr(args, "vanilla", {})
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=50,
-            damping=0.01,
-            momentum=0.9,
-            weight_decay=0.0,
-            enable_diagnostics=True,
-            diagnostics_interval=100,
-            diagnostics_print=True,
+            update_freq=cfg.get("update_freq", 50),
+            damping=cfg.get("damping", 0.01),
+            momentum=cfg.get("momentum", 0.9),
+            weight_decay=cfg.get("weight_decay", 0.0),
+            enable_diagnostics=cfg.get("enable_diagnostics", True),
+            diagnostics_interval=cfg.get("diagnostics_interval", 100),
+            diagnostics_print=cfg.get("diagnostics_print", True),
             enable_bose=False,
-            warmup_steps=0,
-            trainable_only=True,
+            warmup_steps=cfg.get("warmup_steps", 0),
+            trainable_only=cfg.get("trainable_only", True),
         )
     elif opt_name.lower() in ["sahabose", "sahabose_kfac"]:
+        cfg = getattr(args, "sahabose", {})
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=50,
-            damping=0.01,
-            lp_tail=10.0,            # tail_weight=0.1 < head_weight~1/(eig+0.01) for eig~1 ✓
-            mass_target=0.7,         # 30% eigenvalues suppressed as tail
-            momentum=0.9,
-            weight_decay=0.0,
-            enable_diagnostics=True,
-            diagnostics_interval=100,
-            diagnostics_print=True,
+            update_freq=cfg.get("update_freq", 50),
+            damping=cfg.get("damping", 0.01),
+            lp_tail=cfg.get("lp_tail", 10.0),
+            mass_target=cfg.get("mass_target", 0.7),
+            momentum=cfg.get("momentum", 0.9),
+            weight_decay=cfg.get("weight_decay", 0.0),
+            enable_diagnostics=cfg.get("enable_diagnostics", True),
+            diagnostics_interval=cfg.get("diagnostics_interval", 100),
+            diagnostics_print=cfg.get("diagnostics_print", True),
             enable_bose=True,
-            alpha_min=0.3,
-            alpha_max=1.0,
-            warmup_steps=500,
-            trainable_only=True,
+            alpha_min=cfg.get("alpha_min", 0.3),
+            alpha_max=cfg.get("alpha_max", 1.0),
+            warmup_steps=cfg.get("warmup_steps", 500),
+            trainable_only=cfg.get("trainable_only", True),
         )
     return None
 
