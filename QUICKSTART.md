@@ -1,13 +1,14 @@
 # SahaBose-KFAC: Quick Start Guide
 
-This guide gets you from zero to a running experiment or optimizer integration in under five minutes.
+This guide gets you from a fresh checkout to a running optimizer example or
+experiment.
 
 ---
 
 ## 1. Install
 
 ```bash
-git clone https://github.com/<RepoThing>/SAHABOSE-KFAC.git
+git clone https://github.com/Rishik00/SAHABOSE-KFAC.git
 cd SAHABOSE-KFAC
 
 python -m venv .venv
@@ -17,81 +18,122 @@ source .venv/bin/activate        # Linux / macOS
 pip install -r requirements.txt
 ```
 
+Run examples and tests from the repository root so Python can import the local
+`sahabose_kfac` package.
+
 ---
 
 ## 2. Use the Optimizer
 
-The optimizer is exported directly from the package initializer at `src/sahabose_kfac/__init__.py`:
+The optimizer is exported directly from the package initializer at
+`sahabose_kfac/__init__.py`:
 
 ```python
+import torch
+import torch.nn as nn
 from sahabose_kfac import SahaboseKFAC
 
-optimizer = SahaboseKFAC(model, lr=1e-3, update_freq=10)
+model = nn.Sequential(nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, 10))
+dataloader = ...   # your DataLoader
+criterion = nn.CrossEntropyLoss()
+
+optimizer = SahaboseKFAC(
+    model,
+    lr=1e-3,
+    damping=1e-3,
+    mass_target=0.9,
+    alpha_min=0.3,
+    warmup_steps=1000,
+    update_freq=100,
+)
+
+for batch_x, batch_y in dataloader:
+    optimizer.zero_grad()
+    loss = criterion(model(batch_x), batch_y)
+    loss.backward()
+    optimizer.step()
 ```
 
-Drop it into a standard training loop:
+For LoRA fine-tuning, pass `lora_only=True` to restrict preconditioning to
+adapter parameters:
 
 ```python
-for epoch in range(num_epochs):
-    for batch in dataloader:
-        optimizer.zero_grad()
-        loss = model(batch)
-        loss.backward()
-        optimizer.step()
+optimizer = SahaboseKFAC(model, lr=1e-3, lora_only=True, update_freq=50)
 ```
 
-### Key hyperparameters
+To inspect which layers are covered:
+
+```python
+from sahabose_kfac import audit_sahabose_coverage, format_sahabose_coverage
+
+report = audit_sahabose_coverage(model)
+print(format_sahabose_coverage(report))
+```
+
+### Key Hyperparameters
 
 | Parameter | Default | What it controls |
-|-----------|---------|-----------------|
-| `lr` | `1e-3` | Learning rate |
-| `update_freq` | `10` | Steps between Kronecker factor refreshes |
-| `max_full_factor_dim` | `512` | Layers with factors larger than this fall back to diagonal |
-| `alpha_t` | annealed | Saha exponent — controls how aggressively to flatten the spectrum early in training |
-| `mass_target` | `0.95` | Bose mass fraction — fraction of spectral mass to keep in the "head" subspace |
-| `lambda_tail` | `1e-2` | Bose tail floor — inverse gain cap for tail eigenmodes |
-| `damping` | `1e-4` | Tikhonov damping applied to the head modes |
+|-----------|---------|------------------|
+| `lr` | `0.001` | Learning rate |
+| `damping` | `0.001` | Tikhonov damping applied to head modes |
+| `lp_tail` | `1.0` | Bose tail floor used to cap inverse gain for tail modes |
+| `mass_target` | `0.9` | Bose mass fraction retained in the head subspace |
+| `alpha_min` | `0.3` | Starting Saha exponent for spectral compression |
+| `alpha_max` | `1.0` | Final Saha exponent |
+| `warmup_steps` | `1000` | Steps used to anneal `alpha_min` to `alpha_max` |
+| `update_freq` | `100` | Steps between Kronecker factor refreshes |
+| `momentum` | `0.9` | Momentum applied to parameter updates |
+| `weight_decay` | `0` | Weight decay |
+| `max_full_factor_dim` | `2048` | Factors larger than this use diagonal handling |
 
 ---
 
 ## 3. Run a Supported Experiment
 
-All scripts read their configuration from constants defined near the top of the file. Edit those before running.
+Experiment settings live in YAML files under `configs/`. Edit the relevant
+config file, then pass it to the matching script.
 
 ### Flickr30k Image Captioning
 
 ```bash
 # BLIP
-python src/image_captioning_blip.py
+python scripts/image_captioning_blip.py --config configs/image_captioning_blip.yaml
 
 # Qwen2-VL
-python src/image_captioning_qwen.py
+python scripts/image_captioning.py --config configs/image_captioning.yaml
 ```
 
-### COCO Image Captioning (PaliGemma + LoRA)
+### Flickr30k Image-Text Retrieval
 
 ```bash
-python src/coco_image_captioning.py
+python scripts/text_retrieval.py --config configs/text_retrieval.yaml
 ```
 
-### Flickr30k Image-Text Retrieval (SigLIP)
-
-```bash
-python src/train_text_retrieval_siglip.py
-```
-
-### LLM Benchmarks (Experimental)
+### LLM Benchmarks
 
 ```bash
 # AG News text classification
-python src/anish/ag_news.py
+python scripts/ag_news.py --config configs/ag_news.yaml
 
 # SNLI natural language inference
-python src/anish/snli.py
+python scripts/snli.py --config configs/snli.yaml
 
 # SQuAD question answering
-python src/anish/squad.py
+python scripts/squad.py --config configs/squad.yaml
+```
+
+### VQA
+
+```bash
+python scripts/vqa.py --config configs/vqa.yaml
 ```
 
 ---
+
+## 4. Run Tests
+
+```bash
+pytest sahabose_kfac/tests -v
+```
+
 For full documentation, see [README.md](README.md).

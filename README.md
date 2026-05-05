@@ -3,12 +3,11 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-** Code repository for the paper: SahaBose-KFAC: Making KFAC Stable via Spectral Annealing and Curvature Condensation.
-
+**Code repository for the paper:** SahaBose-KFAC: Making KFAC Stable via Spectral Annealing and Curvature Condensation.
 
 > *SahaBose-KFAC decouples stability from efficiency in second-order optimization: Saha controls spectral brittleness while Bose reduces curvature overhead and limits tail-noise amplification.*
 
-[Paper](#citation) | [Quick Start](QUICKSTART.md) | [Website](https://pragyaai.github.io/sahabosekfac/)
+[Quick Start](QUICKSTART.md) | [Website](https://pragyaai.github.io/sahabosekfac/)
 
 ---
 
@@ -22,8 +21,6 @@
 - [Supported Experiments](#supported-experiments)
 - [Layer Support](#layer-support)
 - [Repository Layout](#repository-layout)
-- [Reproducibility](#reproducibility)
-- [Citation](#citation)
 - [License](#license)
 
 ---
@@ -32,27 +29,27 @@
 
 Kronecker-Factored Approximate Curvature (KFAC) is a principled approximation to natural-gradient descent, yet its practical adoption in modern deep networks remains limited by two persistent barriers: instability and brittle tuning induced by scalar, globally chosen damping, and high curvature-management overhead from maintaining and inverting full-rank Kronecker factors. We introduce **SahaBose-KFAC**, a principled extension of KFAC that improves the stability of second-order preconditioning through two complementary spectral operators inspired by principles drawn from the work of physicists Meghnad Saha and Satyendranath Bose.
 
-Specifically, **(i) Saha spectral annealing** replaces uniform damping with temperature-annealed, mode-wise damping in the Kronecker eigenbasis, selectively suppressing high-curvature and poorly estimated directions during early, unstable phases of training and relaxing this control as curvature estimates stabilize. **(ii) Bose curvature condensation** ranks eigenmodes by stabilized Fisher contribution and concentrates computation onto the smallest adaptive eigensubspace capturing most of the useful curvature signal, while routing the residual spectral tail through a lightweight fallback with bounded inverse gain.
+Specifically, **Saha spectral annealing** replaces uniform damping with temperature-annealed, mode-wise damping in the Kronecker eigenbasis, selectively suppressing high-curvature and poorly estimated directions during early, unstable phases of training and relaxing this control as curvature estimates stabilize. **Bose curvature condensation** ranks eigenmodes by stabilized Fisher contribution and concentrates computation onto the smallest adaptive eigensubspace capturing most of the useful curvature signal, while routing the residual spectral tail through a lightweight fallback with bounded inverse gain.
 
-Together, these operators decouple stability from efficiency: Saha controls spectral brittleness, while Bose reduces overhead and limits tail-noise amplification. We validate SahaBose-KFAC on VLM tasks — Flickr30k image captioning and image-text retrieval — against AdamW and KFAC baselines, demonstrating matched task performance with a substantially reduced active eigensubspace (Bose condensation rank k* ≈ 436 vs. 663 for vanilla KFAC). Scripts for LLM tasks (SQuAD, SNLI, AG News) and VQA are also provided.
+Together, these operators decouple stability from efficiency: Saha controls spectral brittleness, while Bose reduces overhead and limits tail-noise amplification. We validate SahaBose-KFAC on VLM tasks -- Flickr30k image captioning and image-text retrieval -- against AdamW and KFAC baselines, demonstrating matched task performance with a substantially reduced active eigensubspace (Bose condensation rank k* ~= 436 vs. 663 for vanilla KFAC). Scripts for LLM tasks (SQuAD, SNLI, AG News) and VQA are also provided.
 
 ---
 
 ## Results
 
-All numbers are from runs under `src/results/`. Higher is better except where noted.
+Higher is better except where noted.
 
-### Flickr30k Image Captioning — BLIP
+### Flickr30k Image Captioning -- BLIP
 
 | Optimizer | BLEU-1 | BLEU-4 | Train Loss | Mean k\* |
 |-----------|-------:|-------:|-----------:|---------:|
-| AdamW | 67.9 | 27.2 | 8.59 | — |
+| AdamW | 67.9 | 27.2 | 8.59 | -- |
 | KFAC | 76.4 | 32.2 | 6.36 | 663 |
 | **SahaboseKFAC** | **76.4** | **32.2** | **6.36** | **436** |
 
 SahaboseKFAC matches KFAC quality while using ~34% fewer active eigenvectors per factor refresh.
 
-### Flickr30k Image-Text Retrieval — SigLIP
+### Flickr30k Image-Text Retrieval -- SigLIP
 
 | Optimizer | I2T R@1 | I2T R@5 | I2T R@10 | T2I R@1 | T2I R@5 | T2I R@10 |
 |-----------|--------:|--------:|---------:|--------:|--------:|---------:|
@@ -70,8 +67,8 @@ $$P_{\ell,t}^{\text{SB}} = \hat{A}_{\ell,t}^{-1} \otimes \hat{G}_{\ell,t}^{-1}, 
 
 but the inverses $\hat{A}^{-1}$ and $\hat{G}^{-1}$ are produced by the two operators below rather than by naive Tikhonov damping.
 
-```
-C (raw factor) → Saha → C̃_t (anneal/flatten) → Bose → Ĉ_t⁻¹ (tail cap + invert) → P_ℓ^SB
+```text
+C (raw factor) -> Saha -> C_tilde_t (anneal/flatten) -> Bose -> C_hat_t^-1 (tail cap + invert) -> P_l^SB
 ```
 
 ### The Failure Mode: Inverse-Spectrum Tail Amplification
@@ -92,7 +89,7 @@ with $\alpha_t$ increasing toward 1 over the course of training.
 
 $$\kappa(\tilde{C}_t) = \frac{\tilde{\sigma}_1(t)}{\tilde{\sigma}_d(t)} \leq \left(\frac{\sigma_1 + \varepsilon}{\sigma_d + \varepsilon}\right)^{\alpha_t}.$$
 
-A raw spectrum with $\kappa \approx 4.3 \times 10^4$ can be reduced to $\kappa \approx 25$ with $\alpha_t = 0.30$. Crucially, Saha does not discard directions — it only changes how aggressively their curvature is trusted at a given step. As training proceeds and factor estimates stabilize, $\alpha_t \to 1$ recovers the native KFAC geometry.
+A raw spectrum with $\kappa \approx 4.3 \times 10^4$ can be reduced to $\kappa \approx 25$ with $\alpha_t = 0.30$. Crucially, Saha does not discard directions -- it only changes how aggressively their curvature is trusted at a given step. As training proceeds and factor estimates stabilize, $\alpha_t \to 1$ recovers the native KFAC geometry.
 
 ### 2. Bose Curvature Condensation
 
@@ -106,24 +103,25 @@ $$w_i(t) = \begin{cases} (\tilde{\sigma}_i(t) + \lambda_t)^{-1} & i \leq k^*, \\
 
 yielding $\hat{C}_t^{-1} = U\,\text{diag}(w(t))\,U^\top$ with the hard guarantee $w_i(t) \leq \lambda_{\text{tail}}^{-1}$ for all tail modes.
 
-Bose is not truncated SVD — tail directions are not discarded. It is also not global over-damping — the head inverse is unchanged. It is a selective cap: full-rank spectral effort is concentrated where it carries reliable curvature signal, while the noisy tail is routed through a safe, bounded fallback.
+Bose is not truncated SVD -- tail directions are not discarded. It is also not global over-damping -- the head inverse is unchanged. It is a selective cap: full-rank spectral effort is concentrated where it carries reliable curvature signal, while the noisy tail is routed through a safe, bounded fallback.
 
 ### Full Algorithm
 
-**Algorithm: SahaBose-KFAC — Per-Factor Inverse (at each eigensolve refresh)**
+**Algorithm: SahaBose-KFAC -- Per-Factor Inverse (at each eigensolve refresh)**
 
+```text
+Input: factor C, annealing exponent alpha_t, mass target m, damping lambda_t, tail floor lambda_tail, stabilizer epsilon > 0
+
+1. Eigendecompose:   C = U diag(sigma) U^T   with sigma_1 >= ... >= sigma_d >= 0
+2. Saha annealing:   sigma_tilde_i(t) <- (sigma_i + epsilon)^(alpha_t)
+3. Bose rank:        normalize p_i = sigma_tilde_i(t) / sum_j sigma_tilde_j(t),
+                     k* = min{k : sum_{i=1}^k p_i >= m}
+4. Bose weights:     w_i(t) = (sigma_tilde_i(t) + lambda_t)^-1   for i <= k*
+                     w_i(t) = lambda_tail^-1                    for i > k*
+5. Return:           C_hat_t^-1 = U diag(w(t)) U^T
 ```
-Input: factor C, annealing exponent α_t, mass target m, damping λ_t, tail floor λ_tail, stabilizer ε > 0
 
-1. Eigendecompose:   C = U diag(σ) U⊤   with σ₁ ≥ ··· ≥ σ_d ≥ 0
-2. Saha annealing:   σ̃ᵢ(t) ← (σᵢ + ε)^(α_t)
-3. Bose rank:        normalize pᵢ = σ̃ᵢ(t) / Σⱼ σ̃ⱼ(t),  k* = min{k : Σᵢ₌₁ᵏ pᵢ ≥ m}
-4. Bose weights:     wᵢ(t) = (σ̃ᵢ(t) + λ_t)⁻¹   for i ≤ k*
-                     wᵢ(t) = λ_tail⁻¹             for i > k*
-5. Return:           Ĉ_t⁻¹ = U diag(w(t)) U⊤
-```
-
-**Complexity note.** Relative to standard KFAC, only the spectral inversion routine changes. With a partial eigensolve (top-$k^*$ head plus a constant-cost tail rule), the dominant cost becomes the head solve — substantially cheaper when $k^* \ll d$.
+**Complexity note.** Relative to standard KFAC, only the spectral inversion routine changes. With a partial eigensolve (top-$k^*$ head plus a constant-cost tail rule), the dominant cost becomes the head solve -- substantially cheaper when $k^* \ll d$.
 
 ---
 
@@ -133,18 +131,18 @@ Input: factor C, annealing exponent α_t, mass target m, damping λ_t, tail floo
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `torch` | ≥ 2.0 | Deep learning framework |
-| `numpy` | ≥ 1.24 | Numerical operations |
-| `matplotlib` | ≥ 3.7 | Plotting |
-| `transformers` | ≥ 4.38 | Model APIs (BLIP, SigLIP, Qwen2-VL, PaliGemma) |
-| `datasets` | ≥ 2.14 | HuggingFace dataset loading |
-| `peft` | ≥ 0.9 | LoRA adapter integration |
-| `accelerate` | ≥ 0.27 | Distributed training utilities |
-| `sentencepiece` | ≥ 0.1.99 | Tokenizer backend |
-| `pyyaml` | ≥ 6.0 | Config file parsing |
-| `tensorboard` | ≥ 2.14 | Profiling trace viewer |
-| `sacrebleu` | — | BLEU evaluation |
-| `pytest` | ≥ 7.4 | Test runner |
+| `torch` | >= 2.0 | Deep learning framework |
+| `numpy` | >= 1.24 | Numerical operations |
+| `matplotlib` | >= 3.7 | Plotting |
+| `transformers` | >= 4.38 | Model APIs (BLIP, SigLIP, Qwen2-VL, PaliGemma) |
+| `datasets` | >= 2.14 | HuggingFace dataset loading |
+| `peft` | >= 0.9 | LoRA adapter integration |
+| `accelerate` | >= 0.27 | Distributed training utilities |
+| `sentencepiece` | >= 0.1.99 | Tokenizer backend |
+| `pyyaml` | >= 6.0 | Config file parsing |
+| `tensorboard` | >= 2.14 | Profiling trace viewer |
+| `sacrebleu` | -- | BLEU evaluation |
+| `pytest` | >= 7.4 | Test runner |
 
 ### Install
 
@@ -159,6 +157,8 @@ source .venv/bin/activate        # Linux / macOS
 pip install -r requirements.txt
 ```
 
+Run examples and tests from the repository root so Python can import the local `sahabose_kfac` package.
+
 ---
 
 ## Quick Start
@@ -166,9 +166,6 @@ pip install -r requirements.txt
 ### 1. Use the optimizer in your code
 
 ```python
-import sys
-sys.path.insert(0, "/path/to/SABER-KFAC")  # repo root
-
 import torch
 import torch.nn as nn
 from sahabose_kfac import SahaboseKFAC, SahaScheduler
@@ -275,11 +272,11 @@ The optimizer supports preconditioning for:
 ## Repository Layout
 
 ```text
-SABER-KFAC/
+sahabosekfac/
   README.md
   QUICKSTART.md
   requirements.txt
-  sahabose_kfac/            # Optimizer package (importable from repo root)
+  sahabose_kfac/            # Optimizer package, importable from the repo root
     __init__.py             # Public exports: SahaboseKFAC, KFAC, SahaScheduler, ...
     optimizer.py            # Main SahaBose-KFAC optimizer
     kfac.py                 # Vanilla KFAC baseline
@@ -288,7 +285,7 @@ SABER-KFAC/
     utils.py                # SahaScheduler and factor utilities
     sahabose_coverage.py    # Layer coverage audit helper
     tests/                  # Optimizer unit tests
-  scripts/                  # Training scripts (one per task)
+  scripts/                  # Training scripts, one per task
     image_captioning_blip.py
     image_captioning.py
     text_retrieval.py
@@ -306,11 +303,11 @@ SABER-KFAC/
     squad.yaml
     vqa.yaml
   optims/
-    shampoo.py            # Baseline Shampoo implementation
+    shampoo.py              # Baseline Shampoo implementation
 ```
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+MIT -- see [LICENSE](LICENSE) for details.
