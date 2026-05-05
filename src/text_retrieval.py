@@ -18,9 +18,7 @@ from torch.utils.data import Dataset
 from transformers import SiglipModel, SiglipProcessor, Trainer, TrainerCallback, TrainingArguments
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from saber_optim_loader import load_saber_kfac
-
-SaberKFAC = load_saber_kfac()
+from sahabose_kfac import SahaboseKFAC
 
 # ==============================================================================
 # CONFIG
@@ -52,16 +50,16 @@ SGD_MOMENTUM = 0.9
 SGD_WEIGHT_DECAY = 0.01
 SGD_NESTEROV = True
 
-SABER_LR = 3e-6
-SABER_DAMPING = 2.3
-SABER_UPDATE_FREQ = 50
-SABER_MOMENTUM = 0.9
-SABER_WEIGHT_DECAY = 0.01
-SABER_WARMUP_STEPS = 500
-SABER_MAX_FULL_FACTOR_DIM = 1024
-SABER_ENABLE_BOSE = True
-SABER_LP_TAIL = 10.0
-SABER_MASS_TARGET = 0.7
+SAHABOSE_LR = 3e-6
+SAHABOSE_DAMPING = 2.3
+SAHABOSE_UPDATE_FREQ = 50
+SAHABOSE_MOMENTUM = 0.9
+SAHABOSE_WEIGHT_DECAY = 0.01
+SAHABOSE_WARMUP_STEPS = 500
+SAHABOSE_MAX_FULL_FACTOR_DIM = 1024
+SAHABOSE_ENABLE_BOSE = True
+SAHABOSE_LP_TAIL = 10.0
+SAHABOSE_MASS_TARGET = 0.7
 
 KFAC_LR = 3e-6
 KFAC_DAMPING = 2.3
@@ -346,19 +344,19 @@ class SiglipTrainer(Trainer):
                 nesterov=SGD_NESTEROV,
             )
             return self.optimizer
-        if self.opt_name == "saber":
-            self.optimizer = SaberKFAC(
+        if self.opt_name == "sahabose":
+            self.optimizer = SahaboseKFAC(
                 self.model,
-                lr=SABER_LR, damping=SABER_DAMPING, lp_tail=SABER_LP_TAIL,
-                mass_target=SABER_MASS_TARGET, update_freq=SABER_UPDATE_FREQ,
-                momentum=SABER_MOMENTUM, weight_decay=SABER_WEIGHT_DECAY,
-                warmup_steps=SABER_WARMUP_STEPS, enable_bose=SABER_ENABLE_BOSE,
-                max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
+                lr=SAHABOSE_LR, damping=SAHABOSE_DAMPING, lp_tail=SAHABOSE_LP_TAIL,
+                mass_target=SAHABOSE_MASS_TARGET, update_freq=SAHABOSE_UPDATE_FREQ,
+                momentum=SAHABOSE_MOMENTUM, weight_decay=SAHABOSE_WEIGHT_DECAY,
+                warmup_steps=SAHABOSE_WARMUP_STEPS, enable_bose=SAHABOSE_ENABLE_BOSE,
+                max_full_factor_dim=SAHABOSE_MAX_FULL_FACTOR_DIM,
                 trainable_only=True, lora_only=False,
-                enable_diagnostics=True, diagnostics_interval=SABER_UPDATE_FREQ,
+                enable_diagnostics=True, diagnostics_interval=SAHABOSE_UPDATE_FREQ,
             )
         elif self.opt_name == "kfac":
-            self.optimizer = SaberKFAC(
+            self.optimizer = SahaboseKFAC(
                 self.model,
                 lr=KFAC_LR, damping=KFAC_DAMPING, update_freq=KFAC_UPDATE_FREQ,
                 momentum=KFAC_MOMENTUM, weight_decay=KFAC_WEIGHT_DECAY,
@@ -399,9 +397,9 @@ class SiglipTrainer(Trainer):
 def build_training_args(opt_name: str, run_dir: str) -> TrainingArguments:
     params = inspect.signature(TrainingArguments.__init__).parameters
     eval_key = "evaluation_strategy" if "evaluation_strategy" in params else "eval_strategy"
-    is_second_order = opt_name in {"saber", "kfac", "ekfac", "shampoo"}
+    is_second_order = opt_name in {"sahabose", "kfac", "ekfac", "shampoo"}
     bf16 = MIXED_PRECISION == "bf16"
-    lr_map = {"adamw": ADAMW_LR, "sgd": SGD_LR, "saber": SABER_LR, "kfac": KFAC_LR,
+    lr_map = {"adamw": ADAMW_LR, "sgd": SGD_LR, "sahabose": SAHABOSE_LR, "kfac": KFAC_LR,
               "ekfac": EKFAC_LR, "shampoo": SHAMPOO_LR}
     common = dict(
         output_dir=run_dir,

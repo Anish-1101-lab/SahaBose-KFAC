@@ -2,11 +2,11 @@ import torch
 import torch.nn as nn
 
 
-def test_saber_kfac_linear_step_populates_factors(saber_kfac_module):
-    SaberKFAC = saber_kfac_module.SaberKFAC
+def test_sahabose_kfac_linear_step_populates_factors(sahabose_kfac_module):
+    SahaboseKFAC = sahabose_kfac_module.SahaboseKFAC
 
     model = nn.Linear(10, 2)
-    optimizer = SaberKFAC(model, lr=0.1, update_freq=1)
+    optimizer = SahaboseKFAC(model, lr=0.1, update_freq=1)
 
     x = torch.randn(5, 10)
     y = torch.randn(5, 2)
@@ -26,11 +26,11 @@ def test_saber_kfac_linear_step_populates_factors(saber_kfac_module):
     assert state["inv_g"] is not None
 
 
-def test_saber_kfac_conv_step_populates_factors(saber_kfac_module):
-    SaberKFAC = saber_kfac_module.SaberKFAC
+def test_sahabose_kfac_conv_step_populates_factors(sahabose_kfac_module):
+    SahaboseKFAC = sahabose_kfac_module.SahaboseKFAC
 
     model = nn.Conv2d(3, 6, kernel_size=3, padding=1)
-    optimizer = SaberKFAC(model, lr=0.1, update_freq=1)
+    optimizer = SahaboseKFAC(model, lr=0.1, update_freq=1)
 
     x = torch.randn(2, 3, 8, 8)
     y = torch.randn(2, 6, 8, 8)
@@ -47,8 +47,8 @@ def test_saber_kfac_conv_step_populates_factors(saber_kfac_module):
     assert state["g_factor"] is not None
 
 
-def test_saber_kfac_embedding_layernorm_tied_weights(saber_kfac_module):
-    SaberKFAC = saber_kfac_module.SaberKFAC
+def test_sahabose_kfac_embedding_layernorm_tied_weights(sahabose_kfac_module):
+    SahaboseKFAC = sahabose_kfac_module.SahaboseKFAC
 
     class TinyLM(nn.Module):
         def __init__(self, vocab=17, d_model=8):
@@ -64,7 +64,7 @@ def test_saber_kfac_embedding_layernorm_tied_weights(saber_kfac_module):
             return self.head(x)
 
     model = TinyLM()
-    optimizer = SaberKFAC(model, lr=0.01, update_freq=1, max_full_factor_dim=16)
+    optimizer = SahaboseKFAC(model, lr=0.01, update_freq=1, max_full_factor_dim=16)
 
     idx = torch.randint(0, 17, (4, 5))
     target = torch.randint(0, 17, (4, 5))
@@ -88,8 +88,8 @@ def test_saber_kfac_embedding_layernorm_tied_weights(saber_kfac_module):
     assert ln_state["g_factor"] is not None
 
 
-def test_saber_kfac_positional_embeddings_step(saber_kfac_module):
-    SaberKFAC = saber_kfac_module.SaberKFAC
+def test_sahabose_kfac_positional_embeddings_step(sahabose_kfac_module):
+    SahaboseKFAC = sahabose_kfac_module.SahaboseKFAC
 
     class TinyVisionBackbone(nn.Module):
         def __init__(self, seq_len=4, hidden=8):
@@ -114,7 +114,7 @@ def test_saber_kfac_positional_embeddings_step(saber_kfac_module):
             return torch.cat([cls, x + pos], dim=1)
 
     model = TinyVisionBackbone()
-    optimizer = SaberKFAC(model, lr=0.01, update_freq=1, max_full_factor_dim=16)
+    optimizer = SahaboseKFAC(model, lr=0.01, update_freq=1, max_full_factor_dim=16)
 
     x = torch.randn(3, 4, 8)
     y = torch.randn(3, 2)

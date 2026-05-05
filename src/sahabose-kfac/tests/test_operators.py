@@ -1,6 +1,6 @@
 ﻿import torch
 
-from operators import bose_operator, saha_operator
+from sahabose_kfac import bose_operator, saha_operator
 
 
 def test_saha_operator_power_transform():

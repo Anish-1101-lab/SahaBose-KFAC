@@ -1,6 +1,6 @@
 import torch
 
-from layers import (
+from sahabose_kfac import (
     left_multiply,
     match_left_factor,
     match_right_factor,

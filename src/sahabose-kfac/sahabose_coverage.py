@@ -1,13 +1,13 @@
 """
-Layer-coverage audit for the SABER-KFAC optimizer.
+Layer-coverage audit for the SAHABOSE-KFAC optimizer.
 
 Provides three public helpers that report how many of a model's trainable
 parameters will receive full Kronecker preconditioning vs. the momentum fallback:
 
-audit_saber_coverage    : returns a detailed coverage breakdown dict.
-validate_saber_coverage : like audit, but raises ValueError if any parameters
+audit_sahabose_coverage    : returns a detailed coverage breakdown dict.
+validate_sahabose_coverage : like audit, but raises ValueError if any parameters
                           are neither preconditioned nor explicitly allowlisted.
-format_saber_coverage   : formats a coverage dict as a human-readable one-liner.
+format_sahabose_coverage   : formats a coverage dict as a human-readable one-liner.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def _supported_param_ids(model: nn.Module, *, include_mha: bool) -> set[int]:
     return supported
 
 
-def audit_saber_coverage(
+def audit_sahabose_coverage(
     model: nn.Module,
     *,
     fallback_name_tokens: Iterable[str] = (),
@@ -107,14 +107,14 @@ def audit_saber_coverage(
     }
 
 
-def validate_saber_coverage(
+def validate_sahabose_coverage(
     model: nn.Module,
     *,
     fallback_name_tokens: Iterable[str] = (),
     include_mha: bool = False,
-    label: str = "SABER-KFAC/KFAC comparison",
+    label: str = "SAHABOSE-KFAC/KFAC comparison",
 ) -> dict:
-    summary = audit_saber_coverage(
+    summary = audit_sahabose_coverage(
         model,
         fallback_name_tokens=fallback_name_tokens,
         include_mha=include_mha,
@@ -135,7 +135,7 @@ def validate_saber_coverage(
     return summary
 
 
-def format_saber_coverage(summary: dict) -> str:
+def format_sahabose_coverage(summary: dict) -> str:
     return (
         "Coverage: "
         f"supported {summary['supported_ratio_pct']:.4f}% "

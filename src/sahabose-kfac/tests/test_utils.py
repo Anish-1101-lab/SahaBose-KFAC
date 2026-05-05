@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 
-from utils import KFACUtils, SahaScheduler
+from sahabose_kfac import KFACUtils, SahaScheduler
 
 
 def test_scheduler_monotonic_warmup_bounds():

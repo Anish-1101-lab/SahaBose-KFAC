@@ -8,14 +8,12 @@ Note: PEFT LoRA is not used here because BLIP's custom seq2seq architecture (fus
 encoder + BERT text decoder) is incompatible with PeftModelForSeq2SeqLM's forward injection.
 Full fine-tuning is feasible at ~224M params.
 """
+
+import argparse
 import gc
 import os
 import sys
 import time
-
-# Must be set before any HuggingFace library is imported to redirect the cache
-# away from NFS mounts (avoids stale file handle errors on remote workspaces).
-os.environ["HF_HOME"] = "/tmp/hf_home"
 
 import torch
 from datasets import load_dataset
@@ -29,76 +27,94 @@ from transformers import (
 )
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from saber_optim_loader import load_saber_kfac
+from sahabose_kfac import SahaboseKFAC
 
-SaberKFAC = load_saber_kfac()
 
 # ==============================================================================
-# CONFIG
+# ARGS
 # ==============================================================================
 
-OPTIMIZERS_TO_RUN = ["sgd"]
 
-MODEL_CHECKPOINT = "Salesforce/blip-image-captioning-base"
-DATASET_NAME = "AnyModal/flickr30k"
-CAPTION_FIELD = "original_alt_text"
-CAPTIONS_PER_IMAGE = 5
+def parse_args():
+    p = argparse.ArgumentParser(description="Fine-tune BLIP on Flickr30k (full fine-tune)")
 
-MAX_TRAIN_SAMPLES = None
-MAX_VAL_SAMPLES = 500
-MAX_CAPTION_LENGTH = 64
+    # Run
+    p.add_argument("--optimizers", nargs="+", default=["sgd"],
+                   choices=["adamw", "sgd", "sahabose", "kfac", "shampoo"],
+                   help="One or more optimizers to benchmark")
+    p.add_argument("--output-dir", default="./image_captioning_results")
+    p.add_argument("--seed", type=int, default=1)
 
-EPOCHS = 1
-BATCH_SIZE = 32
-EVAL_BATCH_SIZE = 16
-GRAD_ACCUM = 3
-MIXED_PRECISION = "bf16"
-LOG_INTERVAL = 1
+    # Model / dataset
+    p.add_argument("--model-checkpoint", default="Salesforce/blip-image-captioning-base")
+    p.add_argument("--dataset-name", default="AnyModal/flickr30k")
+    p.add_argument("--caption-field", default="original_alt_text")
+    p.add_argument("--captions-per-image", type=int, default=5)
+    p.add_argument("--max-train-samples", type=int, default=None,
+                   help="Cap on training images (None = use all)")
+    p.add_argument("--max-val-samples", type=int, default=500)
+    p.add_argument("--max-caption-length", type=int, default=64)
 
-EVAL_GEN_SAMPLES = 200
-MAX_NEW_TOKENS = 30
-NUM_BEAMS = 3
+    # Training loop
+    p.add_argument("--epochs", type=int, default=1)
+    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--eval-batch-size", type=int, default=16)
+    p.add_argument("--grad-accum", type=int, default=3)
+    p.add_argument("--mixed-precision", choices=["no", "fp16", "bf16"], default="bf16")
+    p.add_argument("--log-interval", type=int, default=1)
+    p.add_argument("--num-workers", type=int, default=min(4, os.cpu_count() or 1))
+    p.add_argument("--no-pin-memory", action="store_true",
+                   help="Disable DataLoader pin_memory (useful on CPU or MPS)")
 
-NUM_WORKERS = min(4, os.cpu_count() or 1)
-PREFETCH_FACTOR = 2
-PIN_MEMORY = True
-SEED = 1
+    # Generation / BLEU eval
+    p.add_argument("--eval-gen-samples", type=int, default=200,
+                   help="Number of val images to decode for BLEU scoring")
+    p.add_argument("--max-new-tokens", type=int, default=30)
+    p.add_argument("--num-beams", type=int, default=3)
 
-OUTPUT_DIR = "./image_captioning_no_bose"
+    # AdamW
+    p.add_argument("--adamw-lr", type=float, default=2e-5)
+    p.add_argument("--adamw-weight-decay", type=float, default=0.01)
 
-ADAMW_LR = 2e-5
-ADAMW_WEIGHT_DECAY = 0.01
+    # SGD
+    p.add_argument("--sgd-lr", type=float, default=2e-5)
+    p.add_argument("--sgd-momentum", type=float, default=0.9)
+    p.add_argument("--sgd-weight-decay", type=float, default=0.01)
+    p.add_argument("--no-sgd-nesterov", action="store_true",
+                   help="Disable Nesterov momentum for SGD")
 
-SGD_LR = 2e-5
-SGD_MOMENTUM = 0.9
-SGD_WEIGHT_DECAY = 0.01
-SGD_NESTEROV = True
+    # SAHABOSE-KFAC
+    p.add_argument("--sahabose-lr", type=float, default=5e-6)
+    p.add_argument("--sahabose-damping", type=float, default=0.01)
+    p.add_argument("--sahabose-update-freq", type=int, default=20)
+    p.add_argument("--sahabose-momentum", type=float, default=0.9)
+    p.add_argument("--sahabose-weight-decay", type=float, default=0.01)
+    p.add_argument("--sahabose-warmup-steps", type=int, default=500)
+    p.add_argument("--sahabose-max-full-factor-dim", type=int, default=1024)
+    p.add_argument("--sahabose-enable-bose", action="store_true",
+                   help="Enable Bose curvature condensation (off by default for ablation)")
+    p.add_argument("--sahabose-lp-tail", type=float, default=10.0)
+    p.add_argument("--sahabose-mass-target", type=float, default=0.7)
 
-SABER_LR = 5e-6
-SABER_DAMPING = 0.01
-SABER_UPDATE_FREQ = 20
-SABER_MOMENTUM = 0.9
-SABER_WEIGHT_DECAY = 0.01
-SABER_WARMUP_STEPS = 500
-SABER_MAX_FULL_FACTOR_DIM = 1024
-SABER_ENABLE_BOSE = False
-SABER_LP_TAIL = 10.0
-SABER_MASS_TARGET = 0.7
+    # Vanilla KFAC (SAHABOSE with Bose disabled)
+    p.add_argument("--kfac-lr", type=float, default=5e-6)
+    p.add_argument("--kfac-damping", type=float, default=0.01)
+    p.add_argument("--kfac-update-freq", type=int, default=20)
+    p.add_argument("--kfac-momentum", type=float, default=0.9)
+    p.add_argument("--kfac-weight-decay", type=float, default=0.01)
+    p.add_argument("--kfac-warmup-steps", type=int, default=500)
+    p.add_argument("--kfac-max-full-factor-dim", type=int, default=1024)
 
-KFAC_LR = 5e-6
-KFAC_DAMPING = 0.01
-KFAC_UPDATE_FREQ = 20
-KFAC_MOMENTUM = 0.9
-KFAC_WEIGHT_DECAY = 0.01
-KFAC_WARMUP_STEPS = 500
-KFAC_MAX_FULL_FACTOR_DIM = 1024
+    # Shampoo
+    p.add_argument("--shampoo-lr", type=float, default=5e-6)
+    p.add_argument("--shampoo-momentum", type=float, default=0.9)
+    p.add_argument("--shampoo-weight-decay", type=float, default=0.01)
+    p.add_argument("--shampoo-update-freq", type=int, default=20)
+    p.add_argument("--shampoo-epsilon", type=float, default=1e-4)
+    p.add_argument("--shampoo-max-full-factor-dim", type=int, default=1024)
 
-SHAMPOO_LR = 5e-6
-SHAMPOO_MOMENTUM = 0.9
-SHAMPOO_WEIGHT_DECAY = 0.01
-SHAMPOO_UPDATE_FREQ = 20
-SHAMPOO_EPSILON = 1e-4
-SHAMPOO_MAX_FULL_FACTOR_DIM = 1024
+    return p.parse_args()
+
 
 # ==============================================================================
 # DIAGNOSTICS
@@ -139,12 +155,13 @@ def aggregate_diagnostics(opt) -> dict:
 
 
 class Flickr30kCaptionDataset(Dataset):
-    def __init__(self, hf_dataset, processor):
+    def __init__(self, hf_dataset, processor, args):
         self.processor = processor
+        self.max_caption_length = args.max_caption_length
         self.pairs: list[tuple] = []
         for item in hf_dataset:
             img = item["image"].convert("RGB")
-            for cap in item[CAPTION_FIELD][:CAPTIONS_PER_IMAGE]:
+            for cap in item[args.caption_field][:args.captions_per_image]:
                 self.pairs.append((img, cap))
 
     def __len__(self):
@@ -157,7 +174,7 @@ class Flickr30kCaptionDataset(Dataset):
             text=caption,
             padding="max_length",
             truncation=True,
-            max_length=MAX_CAPTION_LENGTH,
+            max_length=self.max_caption_length,
             return_tensors="pt",
         )
         input_ids = enc["input_ids"][0]
@@ -174,12 +191,12 @@ class Flickr30kCaptionDataset(Dataset):
 
 
 class Flickr30kEvalData:
-    def __init__(self, hf_dataset):
+    def __init__(self, hf_dataset, args):
         self.images: list = []
         self.references: list[list[str]] = []
         for item in hf_dataset:
             self.images.append(item["image"].convert("RGB"))
-            self.references.append(item[CAPTION_FIELD][:CAPTIONS_PER_IMAGE])
+            self.references.append(item[args.caption_field][:args.captions_per_image])
 
 
 def collate_fn(batch: list[dict]) -> dict:
@@ -192,7 +209,7 @@ def collate_fn(batch: list[dict]) -> dict:
 
 
 @torch.no_grad()
-def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp, amp_dtype) -> dict:
+def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp, amp_dtype, args) -> dict:
     try:
         import sacrebleu
     except ImportError:
@@ -200,7 +217,7 @@ def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp
         return {"bleu1": 0.0, "bleu2": 0.0, "bleu3": 0.0, "bleu4": 0.0}
 
     model.eval()
-    n = min(EVAL_GEN_SAMPLES, len(eval_data.images))
+    n = min(args.eval_gen_samples, len(eval_data.images))
     hypotheses: list[str] = []
 
     for img_idx in range(n):
@@ -208,8 +225,8 @@ def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp
         with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
             out_ids = model.generate(
                 pixel_values=enc["pixel_values"],
-                max_new_tokens=MAX_NEW_TOKENS,
-                num_beams=NUM_BEAMS,
+                max_new_tokens=args.max_new_tokens,
+                num_beams=args.num_beams,
                 no_repeat_ngram_size=2,
                 length_penalty=0.8,
                 early_stopping=True,
@@ -218,7 +235,7 @@ def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp
 
     refs_transposed = [
         [eval_data.references[i][ref_idx] for i in range(n)]
-        for ref_idx in range(CAPTIONS_PER_IMAGE)
+        for ref_idx in range(args.captions_per_image)
     ]
     bleu_scores = {
         f"bleu{ng}": sacrebleu.metrics.BLEU(max_ngram_order=ng)
@@ -236,13 +253,14 @@ def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp
 
 
 class CaptionCallback(TrainerCallback):
-    def __init__(self, model, processor, eval_data, device, use_amp, amp_dtype):
+    def __init__(self, model, processor, eval_data, device, use_amp, amp_dtype, args):
         self.model = model
         self.processor = processor
         self.eval_data = eval_data
         self.device = device
         self.use_amp = use_amp
         self.amp_dtype = amp_dtype
+        self.args = args
         self.train_losses: list[float] = []
         self.bleu_scores: list[dict] = []
         self.peak_memory: float = 0.0
@@ -260,9 +278,11 @@ class CaptionCallback(TrainerCallback):
         return control
 
     def on_epoch_end(self, args, state, control, **kwargs):
-        print(f"\n  Computing BLEU on {EVAL_GEN_SAMPLES} val images...")
-        scores = compute_bleu(self.model, self.processor, self.eval_data,
-                              self.device, self.use_amp, self.amp_dtype)
+        print(f"\n  Computing BLEU on {self.args.eval_gen_samples} val images...")
+        scores = compute_bleu(
+            self.model, self.processor, self.eval_data,
+            self.device, self.use_amp, self.amp_dtype, self.args,
+        )
         self.bleu_scores.append(scores)
         print(
             f"  BLEU-1={scores['bleu1']:.1f}  BLEU-2={scores['bleu2']:.1f}  "
@@ -272,7 +292,7 @@ class CaptionCallback(TrainerCallback):
 
 
 class AdapterCheckpointCallback(TrainerCallback):
-    """Saves LoRA adapter weights at the midpoint and at the end of training."""
+    """Saves model weights at the midpoint and at the end of training."""
 
     def __init__(self, model, output_dir: str):
         self.model = model
@@ -296,7 +316,7 @@ class AdapterCheckpointCallback(TrainerCallback):
             save_path = os.path.join(self.output_dir, "checkpoint_mid")
             self.model.save_pretrained(save_path)
             print(
-                f"\n[AdapterCheckpoint] Mid-training adapter saved "
+                f"\n[AdapterCheckpoint] Mid-training checkpoint saved "
                 f"(step {state.global_step}/{self._total_steps}) -> {save_path}"
             )
             self._mid_saved = True
@@ -306,7 +326,7 @@ class AdapterCheckpointCallback(TrainerCallback):
         save_path = os.path.join(self.output_dir, "checkpoint_final")
         self.model.save_pretrained(save_path)
         print(
-            f"\n[AdapterCheckpoint] Final adapter saved "
+            f"\n[AdapterCheckpoint] Final checkpoint saved "
             f"(step {state.global_step}) -> {save_path}"
         )
         return control
@@ -317,9 +337,9 @@ class AdapterCheckpointCallback(TrainerCallback):
 # ==============================================================================
 
 
-def build_model(device: torch.device, bf16: bool):
+def build_model(device: torch.device, bf16: bool, args):
     model = BlipForConditionalGeneration.from_pretrained(
-        MODEL_CHECKPOINT,
+        args.model_checkpoint,
         torch_dtype=torch.bfloat16 if bf16 else torch.float32,
     ).to(device)
     total = sum(p.numel() for p in model.parameters())
@@ -332,48 +352,64 @@ def build_model(device: torch.device, bf16: bool):
 # ==============================================================================
 
 
-def get_optimizer(opt_name: str, model):
+def get_optimizer(opt_name: str, model, args):
+    trainable = [p for p in model.parameters() if p.requires_grad]
     if opt_name == "adamw":
         return torch.optim.AdamW(
-            [p for p in model.parameters() if p.requires_grad],
-            lr=ADAMW_LR,
-            weight_decay=ADAMW_WEIGHT_DECAY,
+            trainable,
+            lr=args.adamw_lr,
+            weight_decay=args.adamw_weight_decay,
         )
     if opt_name == "sgd":
         return torch.optim.SGD(
-            [p for p in model.parameters() if p.requires_grad],
-            lr=SGD_LR, momentum=SGD_MOMENTUM, weight_decay=SGD_WEIGHT_DECAY,
-            nesterov=SGD_NESTEROV,
+            trainable,
+            lr=args.sgd_lr,
+            momentum=args.sgd_momentum,
+            weight_decay=args.sgd_weight_decay,
+            nesterov=not args.no_sgd_nesterov,
         )
-    if opt_name == "saber":
-        return SaberKFAC(
+    if opt_name == "sahabose":
+        return SahaboseKFAC(
             model,
-            lr=SABER_LR, damping=SABER_DAMPING, lp_tail=SABER_LP_TAIL,
-            mass_target=SABER_MASS_TARGET, update_freq=SABER_UPDATE_FREQ,
-            momentum=SABER_MOMENTUM, weight_decay=SABER_WEIGHT_DECAY,
-            warmup_steps=SABER_WARMUP_STEPS, enable_bose=SABER_ENABLE_BOSE,
-            max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
-            enable_diagnostics=True, diagnostics_interval=SABER_UPDATE_FREQ,
+            lr=args.sahabose_lr,
+            damping=args.sahabose_damping,
+            lp_tail=args.sahabose_lp_tail,
+            mass_target=args.sahabose_mass_target,
+            update_freq=args.sahabose_update_freq,
+            momentum=args.sahabose_momentum,
+            weight_decay=args.sahabose_weight_decay,
+            warmup_steps=args.sahabose_warmup_steps,
+            enable_bose=args.sahabose_enable_bose,
+            max_full_factor_dim=args.sahabose_max_full_factor_dim,
+            enable_diagnostics=True,
+            diagnostics_interval=args.sahabose_update_freq,
         )
     if opt_name == "kfac":
-        return SaberKFAC(
+        return SahaboseKFAC(
             model,
-            lr=KFAC_LR, damping=KFAC_DAMPING, update_freq=KFAC_UPDATE_FREQ,
-            momentum=KFAC_MOMENTUM, weight_decay=KFAC_WEIGHT_DECAY,
-            warmup_steps=KFAC_WARMUP_STEPS, enable_bose=False,
-            max_full_factor_dim=KFAC_MAX_FULL_FACTOR_DIM,
-            enable_diagnostics=True, diagnostics_interval=KFAC_UPDATE_FREQ,
+            lr=args.kfac_lr,
+            damping=args.kfac_damping,
+            update_freq=args.kfac_update_freq,
+            momentum=args.kfac_momentum,
+            weight_decay=args.kfac_weight_decay,
+            warmup_steps=args.kfac_warmup_steps,
+            enable_bose=False,
+            max_full_factor_dim=args.kfac_max_full_factor_dim,
+            enable_diagnostics=True,
+            diagnostics_interval=args.kfac_update_freq,
         )
     if opt_name == "shampoo":
         from optims.shampoo import Shampoo
         return Shampoo(
-            [p for p in model.parameters() if p.requires_grad],
-            lr=SHAMPOO_LR, momentum=SHAMPOO_MOMENTUM, weight_decay=SHAMPOO_WEIGHT_DECAY,
-            update_freq=SHAMPOO_UPDATE_FREQ, epsilon=SHAMPOO_EPSILON,
-            max_full_factor_dim=SHAMPOO_MAX_FULL_FACTOR_DIM,
-            enable_diagnostics=True, diagnostics_interval=SHAMPOO_UPDATE_FREQ,
+            trainable,
+            lr=args.shampoo_lr,
+            momentum=args.shampoo_momentum,
+            weight_decay=args.shampoo_weight_decay,
+            update_freq=args.shampoo_update_freq,
+            epsilon=args.shampoo_epsilon,
+            max_full_factor_dim=args.shampoo_max_full_factor_dim,
         )
-    raise ValueError(f"Unknown optimizer: {opt_name}")
+    raise ValueError(f"Unknown optimizer: {opt_name!r}")
 
 
 # ==============================================================================
@@ -382,7 +418,7 @@ def get_optimizer(opt_name: str, model):
 
 
 def run_training_for_optimizer(
-    opt_name: str, model, processor, train_dataset, eval_data, device
+    opt_name: str, model, processor, train_dataset, eval_data, device, args
 ) -> dict:
     print(f"\n{'=' * 60}")
     print(f"RUNNING OPTIMIZER: {opt_name}")
@@ -391,51 +427,64 @@ def run_training_for_optimizer(
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
 
-    amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(MIXED_PRECISION)
+    amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(args.mixed_precision)
     use_amp = amp_dtype is not None and device.type == "cuda"
-    bf16 = MIXED_PRECISION == "bf16" and device.type == "cuda"
-    fp16 = MIXED_PRECISION == "fp16" and device.type == "cuda"
+    bf16 = args.mixed_precision == "bf16" and device.type == "cuda"
+    fp16 = args.mixed_precision == "fp16" and device.type == "cuda"
 
-    is_second_order = opt_name in {"saber", "kfac", "shampoo"}
-    lr_map = {"adamw": ADAMW_LR, "sgd": SGD_LR, "saber": SABER_LR, "kfac": KFAC_LR, "shampoo": SHAMPOO_LR}
-    wd_map = {"adamw": ADAMW_WEIGHT_DECAY, "sgd": SGD_WEIGHT_DECAY, "saber": SABER_WEIGHT_DECAY,
-              "kfac": KFAC_WEIGHT_DECAY, "shampoo": SHAMPOO_WEIGHT_DECAY}
+    is_second_order = opt_name in {"sahabose", "kfac", "shampoo"}
+    lr_map = {
+        "adamw": args.adamw_lr,
+        "sgd": args.sgd_lr,
+        "sahabose": args.sahabose_lr,
+        "kfac": args.kfac_lr,
+        "shampoo": args.shampoo_lr,
+    }
+    wd_map = {
+        "adamw": args.adamw_weight_decay,
+        "sgd": args.sgd_weight_decay,
+        "sahabose": args.sahabose_weight_decay,
+        "kfac": args.kfac_weight_decay,
+        "shampoo": args.shampoo_weight_decay,
+    }
 
     warmup_steps_count = (
         0 if is_second_order
-        else int(0.06 * (len(train_dataset) // (BATCH_SIZE * GRAD_ACCUM)) * EPOCHS)
+        else int(0.06 * (len(train_dataset) // (args.batch_size * args.grad_accum)) * args.epochs)
     )
 
-    out_dir = os.path.join(OUTPUT_DIR, opt_name)
+    out_dir = os.path.join(args.output_dir, opt_name)
     os.makedirs(out_dir, exist_ok=True)
+
+    pin_memory = (not args.no_pin_memory) and device.type == "cuda"
 
     training_args = TrainingArguments(
         output_dir=out_dir,
-        num_train_epochs=EPOCHS,
-        per_device_train_batch_size=BATCH_SIZE,
-        per_device_eval_batch_size=EVAL_BATCH_SIZE,
-        gradient_accumulation_steps=GRAD_ACCUM,
+        num_train_epochs=args.epochs,
+        per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=args.eval_batch_size,
+        gradient_accumulation_steps=args.grad_accum,
         learning_rate=lr_map[opt_name],
         weight_decay=wd_map[opt_name],
         lr_scheduler_type="constant" if is_second_order else "cosine",
         warmup_steps=warmup_steps_count,
-        logging_steps=LOG_INTERVAL,
+        logging_steps=args.log_interval,
         eval_strategy="no",
         save_strategy="no",
         report_to="none",
-        seed=SEED,
+        seed=args.seed,
         bf16=bf16,
         fp16=fp16,
-        dataloader_num_workers=NUM_WORKERS,
-        dataloader_prefetch_factor=PREFETCH_FACTOR if NUM_WORKERS > 0 else None,
-        dataloader_pin_memory=PIN_MEMORY and device.type == "cuda",
+        dataloader_num_workers=args.num_workers,
+        dataloader_prefetch_factor=2 if args.num_workers > 0 else None,
+        dataloader_pin_memory=pin_memory,
         dataloader_drop_last=True,
         gradient_checkpointing=False,
         remove_unused_columns=False,
     )
 
-    opt = get_optimizer(opt_name, model)
-    caption_cb = CaptionCallback(model, processor, eval_data, device, use_amp, amp_dtype)
+    opt = get_optimizer(opt_name, model, args)
+    caption_cb = CaptionCallback(model, processor, eval_data, device, use_amp, amp_dtype, args)
     adapter_cb = AdapterCheckpointCallback(model, out_dir)
 
     trainer = Trainer(
@@ -474,45 +523,47 @@ def run_training_for_optimizer(
 
 
 def main():
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    torch.manual_seed(SEED)
+    args = parse_args()
+
+    os.makedirs(args.output_dir, exist_ok=True)
+    torch.manual_seed(args.seed)
     if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(SEED)
+        torch.cuda.manual_seed_all(args.seed)
         torch.backends.cuda.matmul.allow_tf32 = True
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
-    print(f"Loading {DATASET_NAME}...")
-    raw_train = load_dataset(DATASET_NAME, split="train")
-    raw_val = load_dataset(DATASET_NAME, split="validation")
-    if MAX_TRAIN_SAMPLES is not None:
-        raw_train = raw_train.select(range(min(MAX_TRAIN_SAMPLES, len(raw_train))))
-    if MAX_VAL_SAMPLES is not None:
-        raw_val = raw_val.select(range(min(MAX_VAL_SAMPLES, len(raw_val))))
+    print(f"Loading {args.dataset_name}...")
+    raw_train = load_dataset(args.dataset_name, split="train")
+    raw_val = load_dataset(args.dataset_name, split="validation")
+    if args.max_train_samples is not None:
+        raw_train = raw_train.select(range(min(args.max_train_samples, len(raw_train))))
+    if args.max_val_samples is not None:
+        raw_val = raw_val.select(range(min(args.max_val_samples, len(raw_val))))
     print(f"Train images: {len(raw_train):,}  Val images: {len(raw_val):,}")
 
-    print(f"Loading {MODEL_CHECKPOINT}...")
-    processor = BlipProcessor.from_pretrained(MODEL_CHECKPOINT)
+    print(f"Loading {args.model_checkpoint}...")
+    processor = BlipProcessor.from_pretrained(args.model_checkpoint)
     if processor.tokenizer.pad_token is None:
         processor.tokenizer.pad_token = processor.tokenizer.eos_token
 
-    train_dataset = Flickr30kCaptionDataset(raw_train, processor)
-    eval_data = Flickr30kEvalData(raw_val)
+    train_dataset = Flickr30kCaptionDataset(raw_train, processor, args)
+    eval_data = Flickr30kEvalData(raw_val, args)
     print(f"Train pairs: {len(train_dataset):,}  Val images: {len(eval_data.images):,}")
 
     results = {}
-    for opt_name in OPTIMIZERS_TO_RUN:
+    for opt_name in args.optimizers:
         print(f"\n{'=' * 60}\n  Optimizer: {opt_name.upper()}\n{'=' * 60}")
-        torch.manual_seed(SEED)
+        torch.manual_seed(args.seed)
         if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(SEED)
+            torch.cuda.manual_seed_all(args.seed)
 
-        bf16 = MIXED_PRECISION == "bf16" and device.type == "cuda"
-        model = build_model(device, bf16)
+        bf16 = args.mixed_precision == "bf16" and device.type == "cuda"
+        model = build_model(device, bf16, args)
         print(f"Total parameters: {sum(p.numel() for p in model.parameters()):,}")
 
-        res = run_training_for_optimizer(opt_name, model, processor, train_dataset, eval_data, device)
+        res = run_training_for_optimizer(opt_name, model, processor, train_dataset, eval_data, device, args)
         results[opt_name] = res
 
         del model
@@ -529,7 +580,7 @@ def main():
         f"{'PeakMem(MB)':<12} | {'Time(s)':<10}"
     )
     print("-" * W)
-    for opt_name in OPTIMIZERS_TO_RUN:
+    for opt_name in args.optimizers:
         r = results[opt_name]
         d = r["diagnostics"]
         tl = f"{r['train_loss']:.4f}" if r["train_loss"] is not None else "n/a"
@@ -542,8 +593,8 @@ def main():
         )
     print("=" * W)
 
-    print("\n--- Adapter Checkpoint Paths ---")
-    for opt_name in OPTIMIZERS_TO_RUN:
+    print("\n--- Checkpoint Paths ---")
+    for opt_name in args.optimizers:
         r = results[opt_name]
         print(
             f"  {opt_name:<12}  mid -> {r['checkpoint_mid']}"

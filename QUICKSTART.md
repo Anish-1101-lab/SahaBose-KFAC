@@ -7,8 +7,8 @@ This guide gets you from zero to a running experiment or optimizer integration i
 ## 1. Install
 
 ```bash
-git clone https://github.com/Rishik00/SABER-KFAC.git
-cd SABER-KFAC
+git clone https://github.com/Rishik00/SAHABOSE-KFAC.git
+cd SAHABOSE-KFAC
 
 python -m venv .venv
 source .venv/bin/activate        # Linux / macOS
@@ -28,16 +28,15 @@ pip install qwen-vl-utils   # needed for Qwen2-VL experiments
 
 ## 2. Use the Optimizer
 
-Because the canonical implementation lives at `src/saber-optim/saber-kfac.py` (hyphen in filename prevents a direct import), always use the loader:
+The public import surface lives at `src/sahabose_kfac.py`, which loads the canonical implementation from `src/sahabose-kfac/sahabose-kfac.py`:
 
 ```python
 import sys
-sys.path.insert(0, "path/to/SABER-KFAC/src")
+sys.path.insert(0, "path/to/SAHABOSE-KFAC/src")
 
-from saber_optim_loader import load_saber_kfac
+from sahabose_kfac import SahaboseKFAC
 
-SaberKFAC = load_saber_kfac()
-optimizer = SaberKFAC(model, lr=1e-3, update_freq=10)
+optimizer = SahaboseKFAC(model, lr=1e-3, update_freq=10)
 ```
 
 Drop it into a standard training loop:
@@ -110,10 +109,10 @@ python src/anish/squad.py
 
 ```bash
 # Full optimizer test suite
-pytest src/saber-optim/tests -v
+pytest src/sahabose-kfac/tests -v
 
 # A single test file
-pytest src/saber-optim/tests/test_saber_kfac.py -v
+pytest src/sahabose-kfac/tests/test_sahabose_kfac.py -v
 ```
 
 ---
@@ -124,11 +123,11 @@ To check which layers of a model will be preconditioned by SahaBose-KFAC versus 
 
 ```python
 import sys
-sys.path.insert(0, "path/to/SABER-KFAC/src")
+sys.path.insert(0, "path/to/SAHABOSE-KFAC/src")
 
-from saber_coverage import audit_coverage
+from sahabose_kfac import audit_sahabose_coverage
 
-audit_coverage(model)
+audit_sahabose_coverage(model)
 ```
 
 ---
@@ -141,7 +140,7 @@ audit_coverage(model)
 
 **Factor refresh is slow**: increase `update_freq`. Factor refreshes dominate wall-clock overhead; updating every 20–50 steps instead of every step is usually lossless in final accuracy.
 
-**Import error on `saber-kfac`**: always use `saber_optim_loader.load_saber_kfac()` — never try to import `saber-kfac` directly.
+**Import error on `sahabose-kfac`**: always import through `sahabose_kfac` — never try to import `sahabose-kfac` directly.
 
 ---
 

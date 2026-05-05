@@ -1,10 +1,10 @@
 """
-Per-layer gradient preconditioning helpers for the SABER-KFAC optimizer.
+Per-layer gradient preconditioning helpers for the SAHABOSE-KFAC optimizer.
 
 Each public function takes a raw parameter gradient and one or both inverse
 Kronecker factors (full matrix or diagonal) and returns the preconditioned
 gradient in the same shape.  The helpers cover all layer types supported by
-SaberKFAC: dense linear/conv, embedding, positional embedding, LayerNorm,
+SahaboseKFAC: dense linear/conv, embedding, positional embedding, LayerNorm,
 multi-head attention (packed in_proj), and RNN input-hidden weights.
 """
 
@@ -107,7 +107,7 @@ def precondition_embedding_grad(
     This function densifies sparse embedding grads when needed, then applies
     the token-frequency factor on the left and the output factor on the right.
     It returns a dense preconditioned gradient tensor for the embedding table.
-    It is wired to the embedding branch in ``SaberKFAC.step()``, which is why
+    It is wired to the embedding branch in ``SahaboseKFAC.step()``, which is why
     its sparse-handling behavior matters for language-model training.
     """
     # Embedding layers often expose sparse gradients, but the factor math
@@ -133,7 +133,7 @@ def precondition_positional_grad(
     This function flattens the parameter gradient, slices the matching rows
     from the positional factor, and applies both inverse factors.
     It returns a tensor reshaped back to the original parameter layout.
-    It is wired to the positional-embedding branch in ``SaberKFAC.step()``,
+    It is wired to the positional-embedding branch in ``SahaboseKFAC.step()``,
     where separate class and position embeddings share one combined factor.
     """
     grad_rows, grad_row_count, orig_shape = grad_to_rows(grad)
@@ -163,7 +163,7 @@ def precondition_mha_in_proj_grad(
     This function splits the packed projection into Q, K, and V row blocks
     and applies the same inverse factors to each block independently.
     It returns the concatenated preconditioned weight gradient.
-    It is wired to the MHA branch in ``SaberKFAC.step()``, which is why it
+    It is wired to the MHA branch in ``SahaboseKFAC.step()``, which is why it
     preserves the packed in-proj layout used by PyTorch attention modules.
     """
     # PyTorch packs Q, K, and V into one parameter, so we preserve that
@@ -208,7 +208,7 @@ def precondition_layernorm_grads(
     This function packs the affine gradients together, trims inverse factors
     when needed, and applies the left and right preconditioning passes.
     It returns a tuple of preconditioned weight and optional bias gradients.
-    It is wired to the LayerNorm branch in ``SaberKFAC.step()``, so it keeps
+    It is wired to the LayerNorm branch in ``SahaboseKFAC.step()``, so it keeps
     the affine parameter update consistent with the factor geometry in use.
     """
     # LayerNorm affine parameters are tiny, so it is simplest to treat
@@ -243,7 +243,7 @@ def precondition_weight_bias_grad(
     This function builds the 2D gradient view expected by K-FAC, applies both
     inverse factors, and restores the original weight shape afterward.
     It returns a tuple of preconditioned weight and optional bias gradients.
-    It is wired to the default dense and conv branch in ``SaberKFAC.step()``,
+    It is wired to the default dense and conv branch in ``SahaboseKFAC.step()``,
     which makes it the main helper for standard trainable layers.
     """
     # Dense and conv layers share the same matrix math once the conv

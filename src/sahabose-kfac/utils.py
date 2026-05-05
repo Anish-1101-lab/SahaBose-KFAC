@@ -1,5 +1,5 @@
 """
-Shared utilities for the SABER-KFAC optimizer.
+Shared utilities for the SAHABOSE-KFAC optimizer.
 
 SahaScheduler : cosine warmup schedule for the Saha annealing exponent alpha.
 KFACUtils     : static helpers for layer-type detection, Kronecker factor

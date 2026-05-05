@@ -1,15 +1,8 @@
-import sys
-from pathlib import Path
-
 import torch
 import torch.nn as nn
 import torch.optim as optim
 
-_THIS_DIR = Path(__file__).resolve().parent
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
-from layers import (
+from .layers import (
     precondition_embedding_grad,
     precondition_layernorm_grads,
     precondition_mha_in_proj_grad,
@@ -18,15 +11,15 @@ from layers import (
     precondition_weight_bias_grad,
     row_count_for_param,
 )
-from operators import bose_operator, saha_operator
-from utils import KFACUtils, SahaScheduler
+from .operators import bose_operator, saha_operator
+from .utils import KFACUtils, SahaScheduler
 
 
-class SaberKFAC(optim.Optimizer):
-    """Run SABER-KFAC over the model's supported trainable modules.
+class SahaboseKFAC(optim.Optimizer):
+    """Run SAHABOSE-KFAC over the model's supported trainable modules.
 
     This optimizer tracks Kronecker factors, inverts them with damping and
-    SABER shaping, and uses them to precondition parameter gradients.
+    SAHABOSE shaping, and uses them to precondition parameter gradients.
     It returns the optional closure loss, like a standard PyTorch optimizer.
     It is wired to the hook registration, factor refresh, and per-layer
     preconditioning helpers below, which is what makes the update path work.
@@ -65,7 +58,7 @@ class SaberKFAC(optim.Optimizer):
             momentum=momentum,
             weight_decay=weight_decay,
         )
-        super(SaberKFAC, self).__init__(model.parameters(), defaults)
+        super(SahaboseKFAC, self).__init__(model.parameters(), defaults)
 
         self.model = model
         self.update_freq = update_freq
@@ -127,7 +120,7 @@ class SaberKFAC(optim.Optimizer):
         )
 
     def _register_hooks(self):
-        """Attach forward and backward hooks to modules tracked by SABER.
+        """Attach forward and backward hooks to modules tracked by SAHABOSE.
 
         This function decides which modules participate in factor collection
         and records per-module state used later in the optimizer step.
@@ -167,7 +160,7 @@ class SaberKFAC(optim.Optimizer):
             self._print_registration_summary()
 
     def _print_registration_summary(self):
-        print(f"SABER: {len(self.modules)} modules registered")
+        print(f"SAHABOSE: {len(self.modules)} modules registered")
         # Each helper owns one layer family so the step loop stays readable.
         for module in self.modules:
             # Dispatch into a layer-specific helper so the control flow here
@@ -354,7 +347,7 @@ class SaberKFAC(optim.Optimizer):
 
         if self.diagnostics_print:
             print(
-                f"[SABER Diag Step {self.steps}] "
+                f"[SAHABOSE Diag Step {self.steps}] "
                 f"Trace: {diagnostics['trace']:.2e}, LogDet: {diagnostics['log_det']:.2f}, "
                 f"Kappa: {diagnostics['kappa']:.2f}, K*: {diagnostics['k_star']}, "
                 f"Reff: {diagnostics['reff']:.2f}"
@@ -366,7 +359,7 @@ class SaberKFAC(optim.Optimizer):
         evals = factor.float().clamp(min=1e-8)
 
         if self.enable_bose:
-            # SABER path: apply SAHA spectral shaping before BOSE head/tail split.
+            # SAHABOSE path: apply SAHA spectral shaping before BOSE head/tail split.
             # alpha warms from alpha_min (compressed spectrum, conservative early steps)
             # to alpha_max (full spectrum, aggressive later).  Diagnostics are reported
             # on the original unshifted eigenvalues so kappa/log_det stay interpretable.
@@ -389,10 +382,10 @@ class SaberKFAC(optim.Optimizer):
         return inv_diag
 
     def _invert_factor(self, factor, group):
-        """Invert one covariance factor with damping and SABER spectral shaping.
+        """Invert one covariance factor with damping and SAHABOSE spectral shaping.
 
         This function handles both diagonal and full factors, runs the eigen
-        decomposition when needed, and applies SABER or plain damped inverse.
+        decomposition when needed, and applies SAHABOSE or plain damped inverse.
         It returns an inverse factor tensor in the format expected by the
         layer preconditioning helpers.
         It is wired directly into ``step()``, so every preconditioned update
@@ -432,7 +425,7 @@ class SaberKFAC(optim.Optimizer):
             return torch.eye(factor.shape[0], device=factor.device)
 
         if self.enable_bose:
-            # SABER path: SAHA spectral shaping + BOSE head/tail split.
+            # SAHABOSE path: SAHA spectral shaping + BOSE head/tail split.
             # eigh returns evals in ascending order; saha_operator applies (evals+eps)^alpha
             # to compress the spectrum during warmup, then BOSE splits the shaped spectrum
             # into signal (head) and noise (tail) components.  lp_tail >> damping ensures
@@ -508,14 +501,14 @@ class SaberKFAC(optim.Optimizer):
         """
         summary = self.summarize_diagnostics()
         if summary["diagnostics_count"] == 0:
-            print("[SABER Diag Summary] No diagnostics collected.")
+            print("[SAHABOSE Diag Summary] No diagnostics collected.")
             return summary
 
         def _fmt(value, spec):
             return format(value, spec) if value is not None else "n/a"
 
         print(
-            "[SABER Diag Summary] "
+            "[SAHABOSE Diag Summary] "
             f"count={summary['diagnostics_count']} | "
             f"trace={_fmt(summary['mean_trace'], '.3e')} | "
             f"log_det={_fmt(summary['mean_log_det'], '.3f')} | "
@@ -526,7 +519,7 @@ class SaberKFAC(optim.Optimizer):
         return summary
 
     def step(self, closure=None):
-        """Apply one SABER-KFAC optimizer step over all tracked modules.
+        """Apply one SAHABOSE-KFAC optimizer step over all tracked modules.
 
         This function refreshes factors when scheduled, builds inverse factors,
         dispatches per-layer preconditioning, and applies momentum updates.

@@ -41,18 +41,19 @@ from transformers import (
     TrainingArguments,
 )
 
-from run_utils import prepare_run_dir
-from saber_coverage import (
-    audit_saber_coverage,
-    format_saber_coverage,
-    validate_saber_coverage,
+from sahabose_kfac import (
+    SahaboseKFAC,
+    audit_sahabose_coverage,
+    format_sahabose_coverage,
+    validate_sahabose_coverage,
 )
+from utils import prepare_run_dir
 
 # ============================================================================
 # CONFIG
 # ============================================================================
 
-OPTIMIZERS_TO_RUN = ["adamw", "saber", "kfac", "shampoo"]
+OPTIMIZERS_TO_RUN = ["adamw", "sahabose", "kfac", "shampoo"]
 
 MODEL_CHECKPOINT = "Salesforce/blip-image-captioning-base"
 DATASET_NAME = "AnyModal/flickr30k"
@@ -88,7 +89,7 @@ PIN_MEMORY = True
 ADAMW_LR = 2e-5
 ADAMW_WEIGHT_DECAY = 0.01
 
-# SABER
+# SAHABOSE
 # BLIP-base has hidden_size=768 (ViT-B encoder + BERT decoder).
 # max_full_factor_dim=1024 so all attention/embedding layers use full Kronecker factors.
 #
@@ -100,22 +101,22 @@ ADAMW_WEIGHT_DECAY = 0.01
 # BOSE re-enabled: with correct damping, tail suppression (lp_tail=10) now has a
 # meaningful effect - tail directions get weight 0.1 vs head weight ~1/(eig+0.01)~=1.
 # Previously, with damping=2.1, tail weight 1/2.1=0.48 ~= head weight -> BOSE was no-op.
-SABER_LR = 5e-6
-SABER_DAMPING = 0.01
-SABER_UPDATE_FREQ = 20
-SABER_MOMENTUM = 0.9
-SABER_WEIGHT_DECAY = 0.01
-SABER_WARMUP_STEPS = 500
-SABER_MAX_FULL_FACTOR_DIM = 1024
+SAHABOSE_LR = 5e-6
+SAHABOSE_DAMPING = 0.01
+SAHABOSE_UPDATE_FREQ = 20
+SAHABOSE_MOMENTUM = 0.9
+SAHABOSE_WEIGHT_DECAY = 0.01
+SAHABOSE_WARMUP_STEPS = 500
+SAHABOSE_MAX_FULL_FACTOR_DIM = 1024
 # BOSE disabled: kappa~1490 run showed tail directions (k*=485 suppressed vs KFAC's 662)
-# carry vocabulary signal for generation. KFAC outperformed SABER+BOSE by 2.6pp BLEU-4.
-# SABER now = KFAC + Saha annealing only, to isolate whether annealing helps or hurts.
-SABER_ENABLE_BOSE = False
-SABER_LP_TAIL = 10.0  # unused with BOSE off, kept sane
-SABER_MASS_TARGET = 0.7  # unused with BOSE off
+# carry vocabulary signal for generation. KFAC outperformed SAHABOSE+BOSE by 2.6pp BLEU-4.
+# SAHABOSE now = KFAC + Saha annealing only, to isolate whether annealing helps or hurts.
+SAHABOSE_ENABLE_BOSE = False
+SAHABOSE_LP_TAIL = 10.0  # unused with BOSE off, kept sane
+SAHABOSE_MASS_TARGET = 0.7  # unused with BOSE off
 
 # KFAC (vanilla - no BOSE, no Saha annealing)
-# Same damping fix as SABER. Lower LR proportionally.
+# Same damping fix as SAHABOSE. Lower LR proportionally.
 KFAC_LR = 5e-6
 KFAC_DAMPING = 0.01
 KFAC_UPDATE_FREQ = 20
@@ -141,7 +142,7 @@ SAVE_METRICS = "flickr_captioning_blip_metrics.json"
 OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
     "kfac": "#F39C12",
-    "saber": "#2ECC71",
+    "sahabose": "#2ECC71",
     "shampoo": "#8E44AD",
 }
 
@@ -154,18 +155,18 @@ BLIP_FALLBACK_NAME_TOKENS = (
 )
 
 
-def audit_saber_coverage_blip(model) -> dict:
-    return audit_saber_coverage(
+def audit_sahabose_coverage_blip(model) -> dict:
+    return audit_sahabose_coverage(
         model,
         fallback_name_tokens=BLIP_FALLBACK_NAME_TOKENS,
     )
 
 
-def validate_saber_coverage_blip(model) -> dict:
-    return validate_saber_coverage(
+def validate_sahabose_coverage_blip(model) -> dict:
+    return validate_sahabose_coverage(
         model,
         fallback_name_tokens=BLIP_FALLBACK_NAME_TOKENS,
-        label="BLIP SABER-KFAC/KFAC comparison",
+        label="BLIP SAHABOSE-KFAC/KFAC comparison",
     )
 
 
@@ -519,7 +520,7 @@ class CaptionMetricsCallback(TrainerCallback):
         return control
 
 def build_optimizer(model, opt_name: str):
-    coverage_summary = audit_saber_coverage_blip(model)
+    coverage_summary = audit_sahabose_coverage_blip(model)
 
     if opt_name == "adamw":
         opt = torch.optim.AdamW(
@@ -533,47 +534,43 @@ def build_optimizer(model, opt_name: str):
             coverage_summary,
         )
 
-    from saber_optim_loader import load_saber_kfac
-
-    SaberKFAC = load_saber_kfac()
-
-    if opt_name == "saber":
-        coverage_summary = validate_saber_coverage_blip(model)
-        opt = SaberKFAC(
+    if opt_name == "sahabose":
+        coverage_summary = validate_sahabose_coverage_blip(model)
+        opt = SahaboseKFAC(
             model,
-            lr=SABER_LR,
-            damping=SABER_DAMPING,
-            lp_tail=SABER_LP_TAIL,
-            mass_target=SABER_MASS_TARGET,
-            update_freq=SABER_UPDATE_FREQ,
-            momentum=SABER_MOMENTUM,
-            weight_decay=SABER_WEIGHT_DECAY,
-            warmup_steps=SABER_WARMUP_STEPS,
-            enable_bose=SABER_ENABLE_BOSE,
-            max_full_factor_dim=SABER_MAX_FULL_FACTOR_DIM,
+            lr=SAHABOSE_LR,
+            damping=SAHABOSE_DAMPING,
+            lp_tail=SAHABOSE_LP_TAIL,
+            mass_target=SAHABOSE_MASS_TARGET,
+            update_freq=SAHABOSE_UPDATE_FREQ,
+            momentum=SAHABOSE_MOMENTUM,
+            weight_decay=SAHABOSE_WEIGHT_DECAY,
+            warmup_steps=SAHABOSE_WARMUP_STEPS,
+            enable_bose=SAHABOSE_ENABLE_BOSE,
+            max_full_factor_dim=SAHABOSE_MAX_FULL_FACTOR_DIM,
             enable_diagnostics=True,
-            diagnostics_interval=SABER_UPDATE_FREQ,
+            diagnostics_interval=SAHABOSE_UPDATE_FREQ,
         )
         return (
             opt,
             {
-                "lr": SABER_LR,
-                "damping": SABER_DAMPING,
-                "lp_tail": SABER_LP_TAIL,
-                "mass_target": SABER_MASS_TARGET,
-                "update_freq": SABER_UPDATE_FREQ,
-                "momentum": SABER_MOMENTUM,
-                "weight_decay": SABER_WEIGHT_DECAY,
-                "warmup_steps": SABER_WARMUP_STEPS,
-                "enable_bose": SABER_ENABLE_BOSE,
-                "max_full_factor_dim": SABER_MAX_FULL_FACTOR_DIM,
+                "lr": SAHABOSE_LR,
+                "damping": SAHABOSE_DAMPING,
+                "lp_tail": SAHABOSE_LP_TAIL,
+                "mass_target": SAHABOSE_MASS_TARGET,
+                "update_freq": SAHABOSE_UPDATE_FREQ,
+                "momentum": SAHABOSE_MOMENTUM,
+                "weight_decay": SAHABOSE_WEIGHT_DECAY,
+                "warmup_steps": SAHABOSE_WARMUP_STEPS,
+                "enable_bose": SAHABOSE_ENABLE_BOSE,
+                "max_full_factor_dim": SAHABOSE_MAX_FULL_FACTOR_DIM,
             },
             coverage_summary,
         )
 
     if opt_name == "kfac":
-        coverage_summary = validate_saber_coverage_blip(model)
-        opt = SaberKFAC(
+        coverage_summary = validate_sahabose_coverage_blip(model)
+        opt = SahaboseKFAC(
             model,
             lr=KFAC_LR,
             damping=KFAC_DAMPING,
@@ -645,7 +642,7 @@ def run_training(
     bf16 = MIXED_PRECISION == "bf16" and device.type == "cuda"
     fp16 = MIXED_PRECISION == "fp16" and device.type == "cuda"
 
-    is_second_order = opt_name in {"saber", "kfac", "shampoo"}
+    is_second_order = opt_name in {"sahabose", "kfac", "shampoo"}
     # Cosine decay hurts second-order methods on short runs: LR hits near-zero just as
     # K-FAC factors finish converging (~500 steps), wiping out the curvature benefit.
     # Keep constant LR for second-order; AdamW uses cosine as usual.
@@ -668,8 +665,8 @@ def run_training(
         learning_rate=(
             ADAMW_LR
             if opt_name == "adamw"
-            else SABER_LR
-            if opt_name == "saber"
+            else SAHABOSE_LR
+            if opt_name == "sahabose"
             else KFAC_LR
             if opt_name == "kfac"
             else SHAMPOO_LR
@@ -677,8 +674,8 @@ def run_training(
         weight_decay=(
             ADAMW_WEIGHT_DECAY
             if opt_name == "adamw"
-            else SABER_WEIGHT_DECAY
-            if opt_name == "saber"
+            else SAHABOSE_WEIGHT_DECAY
+            if opt_name == "sahabose"
             else KFAC_WEIGHT_DECAY
             if opt_name == "kfac"
             else SHAMPOO_WEIGHT_DECAY
@@ -807,7 +804,7 @@ def main():
         print("  Hyperparams:")
         for key, value in sorted(hp.items()):
             print(f"    {key}: {value}")
-        print(f"    {format_saber_coverage(coverage_summary)}")
+        print(f"    {format_sahabose_coverage(coverage_summary)}")
 
         metrics = run_training(
             model,
@@ -828,7 +825,7 @@ def main():
             f"Time={metrics['total_time']:.1f}s"
         )
         print(f"    {format_optimizer_diagnostics(metrics)}")
-        print(f"    {format_saber_coverage(metrics['coverage'])}")
+        print(f"    {format_sahabose_coverage(metrics['coverage'])}")
 
         del model, optimizer
         if torch.cuda.is_available():
@@ -843,7 +840,7 @@ def main():
             f"{metrics['total_time']:>9.1f}s"
         )
         print(f"    {format_optimizer_diagnostics(metrics)}")
-        print(f"    {format_saber_coverage(metrics['coverage'])}")
+        print(f"    {format_sahabose_coverage(metrics['coverage'])}")
     print(f"{'=' * 60}")
 
     for name in results:

@@ -1,11 +1,11 @@
 """
 Comparative fine-tuning of Gemma-2-9b on SNLI using LoRA.
-Compares SABER-KFAC against Baseline AdamW tracking:
+Compares SAHABOSE-KFAC against Baseline AdamW tracking:
 - Clock time
 - Peak memory usage
 - Evaluation Loss (Accuracy substitute for simplicity)
 
-Loads SABER-KFAC from the shared optimizer implementation under src/saber-optim.
+Loads SAHABOSE-KFAC from the shared optimizer implementation under src/sahabose-kfac.
 """
 
 import argparse
@@ -32,12 +32,10 @@ SRC_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if SRC_ROOT not in sys.path:
     sys.path.insert(0, SRC_ROOT)
 
-from saber_optim_loader import load_saber_kfac
-from plot_utils import extract_loss_history, plot_loss_histories
+from sahabose_kfac import SahaboseKFAC
+from utils import extract_loss_history, plot_loss_histories
 
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-
-SaberKFAC = load_saber_kfac()
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate LoRA on SNLI (Optimizers Comparison)")
@@ -57,9 +55,9 @@ def parse_args():
     parser.add_argument("--output-dir", type=str, default="./snli_lora_eval")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--use-wandb", action="store_true", help="Log to wandb")
-    parser.add_argument("--wandb-project", type=str, default="saber-kfac-snli")
-    parser.add_argument("--optimizers", nargs="+", default=["adamw", "sgd", "vanilla", "saber", "ekfac", "shampoo"],
-                        help="List of optimizers to run (e.g., 'vanilla' 'saber')")
+    parser.add_argument("--wandb-project", type=str, default="sahabose-kfac-snli")
+    parser.add_argument("--optimizers", nargs="+", default=["adamw", "sgd", "vanilla", "sahabose", "ekfac", "shampoo"],
+                        help="List of optimizers to run (e.g., 'vanilla' 'sahabose')")
     parser.add_argument("--save-model", action="store_true", help="Save the model after training")
     return parser.parse_args()
 
@@ -121,7 +119,7 @@ def get_optimizer(opt_name, model, args):
             trainable_only=True,
         )
     elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
-        return SaberKFAC(
+        return SahaboseKFAC(
             model,
             lr=args.learning_rate,
             update_freq=50,
@@ -135,8 +133,8 @@ def get_optimizer(opt_name, model, args):
             warmup_steps=0,
             trainable_only=True,
         )
-    elif opt_name.lower() in ["saber", "saber_kfac"]:
-        return SaberKFAC(
+    elif opt_name.lower() in ["sahabose", "sahabose_kfac"]:
+        return SahaboseKFAC(
             model,
             lr=args.learning_rate,
             update_freq=50,

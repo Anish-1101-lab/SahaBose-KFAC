@@ -114,8 +114,8 @@ Input: factor C, annealing exponent α_t, mass target m, damping λ_t, tail floo
 
 ```bash
 # Clone the repository
-git clone https://github.com/Rishik00/SABER-KFAC.git
-cd SABER-KFAC
+git clone https://github.com/Rishik00/SAHABOSE-KFAC.git
+cd SAHABOSE-KFAC
 
 # Create and activate a virtual environment
 python -m venv .venv
@@ -149,12 +149,11 @@ pip install qwen-vl-utils   # Qwen2-VL utilities
 
 ```python
 import sys
-sys.path.insert(0, "path/to/SABER-KFAC/src")
+sys.path.insert(0, "path/to/SAHABOSE-KFAC/src")
 
-from saber_optim_loader import load_saber_kfac
+from sahabose_kfac import SahaboseKFAC
 
-SaberKFAC = load_saber_kfac()
-optimizer = SaberKFAC(model, lr=1e-3, update_freq=10)
+optimizer = SahaboseKFAC(model, lr=1e-3, update_freq=10)
 
 # Standard training loop
 for batch in dataloader:
@@ -164,7 +163,7 @@ for batch in dataloader:
     optimizer.zero_grad()
 ```
 
-The loader is required because the canonical implementation lives at `src/saber-optim/saber-kfac.py` — the hyphen in the filename prevents a direct import.
+The public import surface is `src/sahabose_kfac.py`, which loads the canonical implementation from `src/sahabose-kfac/sahabose-kfac.py`.
 
 ### 2. Run a supported experiment
 
@@ -185,8 +184,8 @@ python src/train_text_retrieval_siglip.py
 ### 3. Run the optimizer test suite
 
 ```bash
-pytest src/saber-optim/tests -v
-pytest src/saber-optim/tests/test_saber_kfac.py -v
+pytest src/sahabose-kfac/tests -v
+pytest src/sahabose-kfac/tests/test_sahabose_kfac.py -v
 ```
 
 See [QUICKSTART.md](QUICKSTART.md) for a more detailed walkthrough including key hyperparameters and experiment configuration.
@@ -222,33 +221,33 @@ The optimizer supports preconditioning for:
 ## Repository Layout
 
 ```text
-SABER-KFAC/
+SAHABOSE-KFAC/
   README.md
   QUICKSTART.md
   requirements.txt
   src/
-    saber-optim/
-      saber-kfac.py              # Main SahaBose-KFAC optimizer
+    sahabose-kfac/
+      sahabose-kfac.py              # Main SahaBose-KFAC optimizer
       operators.py               # Saha and Bose spectral operators
       layers.py                  # Per-layer preconditioning logic
       utils.py                   # Factor extraction and scheduler utilities
+      sahabose_coverage.py       # Layer coverage audit helper
       tests/                     # Optimizer unit tests
     optims/
       ekfac.py                   # Baseline EKFAC implementation
       shampoo.py                 # Baseline Shampoo implementation
-    saber_optim_loader.py        # Public loader for saber-kfac.py
-    saber_coverage.py            # Layer coverage audit helper
-    run_utils.py                 # Run directory, logging, and output helpers
-    train_script_utils.py        # Shared training-script utilities
+    sahabose_kfac.py             # Public import shim for the optimizer package
+    utils.py                     # Shared plotting, logging, and JSON helpers
     image_captioning_blip.py
-    image_captioning_qwen.py
-    coco_image_captioning.py
-    train_text_retrieval_siglip.py
+    image_captioning.py
+    text_retrieval.py
+    snli.py
+    squad.py
 ```
 
 ### Core Optimizer Path
 
-The canonical implementation lives at [`src/saber-optim/saber-kfac.py`](src/saber-optim/saber-kfac.py). Because the filename contains a hyphen, the public interface is [`src/saber_optim_loader.py`](src/saber_optim_loader.py), which exposes `load_saber_kfac()`. Always use the loader when integrating SABER into external code.
+The canonical implementation lives at [`src/sahabose-kfac/sahabose-kfac.py`](src/sahabose-kfac/sahabose-kfac.py). Because the package directory and implementation file both contain hyphens, the public interface is [`src/sahabose_kfac.py`](src/sahabose_kfac.py), which exposes `SahaboseKFAC`, `load_sahabose_kfac()`, and the coverage helpers.
 
 ---
 
@@ -284,7 +283,7 @@ A reproducible run should also preserve: the generated metrics JSON, any produce
 If you use SahaBose-KFAC in academic work, please cite the paper and include the repository commit used for your experiments.
 
 ```bibtex
-@misc{saberkfac2025,
+@misc{sahabosekfac2025,
   title     = {SahaBose-KFAC: Spectral Stabilization and Curvature Condensation for Kronecker-Factored Approximate Curvature},
   author    = {<Author(s)>},
   year      = {2025},

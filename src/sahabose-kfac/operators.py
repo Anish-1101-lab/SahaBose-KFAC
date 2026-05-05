@@ -1,5 +1,5 @@
 ﻿"""
-Spectral operators for the SABER-KFAC optimizer.
+Spectral operators for the SAHABOSE-KFAC optimizer.
 
 saha_operator  : raises eigenvalues to a warmup-annealed power, compressing the
                  curvature spectrum during early training steps.

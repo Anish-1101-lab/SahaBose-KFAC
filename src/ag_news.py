@@ -1,8 +1,8 @@
 """
 Comparative fine-tuning of Gemma-2-9b on AG News (sh0416/ag_news) using LoRA.
-Compares: AdamW, SGD, Vanilla KFAC, SABER-KFAC, EKFAC, and Shampoo.
+Compares: AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, EKFAC, and Shampoo.
 Metrics: Accuracy, Eval Loss, Train Loss.
-Diagnostics (for KFAC/Saber): Max LogDet, Mean Condition Number, Mean Condensation (k*), Mean Effective Rank.
+Diagnostics (for KFAC/Sahabose): Max LogDet, Mean Condition Number, Mean Condensation (k*), Mean Effective Rank.
 """
 
 import gc
@@ -20,7 +20,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from datasets import load_dataset
 from peft import LoraConfig, TaskType, get_peft_model
-from plot_utils import extract_loss_history, plot_loss_histories
+from utils import extract_loss_history, plot_loss_histories
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
@@ -35,7 +35,7 @@ from transformers import (
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 # ==============================================================================
-# SABER-KFAC EMBEDDED IMPLEMENTATION
+# SAHABOSE-KFAC EMBEDDED IMPLEMENTATION
 # (standalone copy kept here so ag_news.py can be run without the shared loader)
 # ==============================================================================
 
@@ -231,7 +231,7 @@ class SahaScheduler:
         return self.alpha_min + (self.alpha_max - self.alpha_min) * progress
 
 
-class SaberKFAC(optim.Optimizer):
+class SahaboseKFAC(optim.Optimizer):
     def __init__(
         self,
         model,
@@ -268,7 +268,7 @@ class SaberKFAC(optim.Optimizer):
             momentum=momentum,
             weight_decay=weight_decay,
         )
-        super(SaberKFAC, self).__init__(model.parameters(), defaults)
+        super(SahaboseKFAC, self).__init__(model.parameters(), defaults)
 
         self.model = model
         self.update_freq = update_freq
@@ -493,7 +493,7 @@ class SaberKFAC(optim.Optimizer):
             import wandb
 
             if wandb.run is not None:
-                prefix = f"saber_v3"
+                prefix = f"sahabose_v3"
                 if layer_idx is not None:
                     prefix += f"/layer_{layer_idx}"
                 if factor_type is not None:
@@ -514,7 +514,7 @@ class SaberKFAC(optim.Optimizer):
 
         if self.diagnostics_print:
             print(
-                f"[SABER Diag Step {self.steps} L{layer_idx} {factor_type}] "
+                f"[SAHABOSE Diag Step {self.steps} L{layer_idx} {factor_type}] "
                 f"κ: {diagnostics['kappa']:.2f}, logdet: {diagnostics['log_det']:.2f}, "
                 f"Δlogdet: {logdet_delta:.2f}, reff: {diagnostics['reff']:.2f}, "
                 f"k*: {k_star}/{int(evals.shape[0])}"
@@ -674,7 +674,7 @@ class SaberKFAC(optim.Optimizer):
 
         if self.steps % self.update_freq == 0:
             print(
-                f"\n[SABER] Step {self.steps}: Updating KFAC inverses for {len(self.modules)} modules..."
+                f"\n[SAHABOSE] Step {self.steps}: Updating KFAC inverses for {len(self.modules)} modules..."
             )
             for i, module in enumerate(self.modules):
                 if i % 10 == 0 and i > 0:
@@ -922,7 +922,7 @@ class Args:
     seed = 42
     optimizers = ["shampoo"]
     use_wandb = False
-    wandb_project = "saber-kfac-ag-news"
+    wandb_project = "sahabose-kfac-ag-news"
 
 
 class AdapterCheckpointCallback(TrainerCallback):
@@ -1126,7 +1126,7 @@ def get_optimizer(opt_name, model, args):
         )
     elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
         # Vanilla KFAC: standard inversion, no Saha annealing, no Bose condensation
-        return SaberKFAC(
+        return SahaboseKFAC(
             model,
             lr=args.learning_rate,
             update_freq=10,
@@ -1144,15 +1144,15 @@ def get_optimizer(opt_name, model, args):
             warmup_steps=0,
             trainable_only=True,
         )
-    elif opt_name.lower() in ["saber", "saber_kfac"]:
-        # SABER-KFAC: full Saha annealing + Bose condensation pipeline.
+    elif opt_name.lower() in ["sahabose", "sahabose_kfac"]:
+        # SAHABOSE-KFAC: full Saha annealing + Bose condensation pipeline.
         # lp_tail constraint: lp_tail >> damping so tail_weight=1/lp_tail < head_weight.
         # Gemma-2-9B LoRA post-LN activations have eigenvalues ~O(1); with damping=1e-4,
         # head_weight≈1/(eig+1e-4)≈1 for eig~1. lp_tail=10 → tail_weight=0.1 < 1 ✓
         # Old lp_tail=0.01 gave tail_weight=100 >> head_weight=1 (inverted BOSE).
         # mass_target=0.7: top 70% spectral mass is "head"; 30% tail gets 0.1 weight.
         # Old mass_target=0.9 left only ~10% as tail — BOSE was nearly a no-op.
-        return SaberKFAC(
+        return SahaboseKFAC(
             model,
             lr=args.learning_rate,
             update_freq=10,
@@ -1176,7 +1176,7 @@ def get_optimizer(opt_name, model, args):
 def aggregate_diagnostics(opt):
     """
     Aggregate diagnostics from optimizer history.
-    SABER stores entries with a factor_type field (_annealed preferred over _raw).
+    SAHABOSE stores entries with a factor_type field (_annealed preferred over _raw).
     EKFAC and Shampoo store plain entries with no factor_type; all entries are used.
     """
     diagnostics = {
@@ -1193,7 +1193,7 @@ def aggregate_diagnostics(opt):
     if not history:
         return diagnostics
 
-    # SABER entries carry a factor_type key; EKFAC/Shampoo entries do not.
+    # SAHABOSE entries carry a factor_type key; EKFAC/Shampoo entries do not.
     if "factor_type" in history[0]:
         factors = [d for d in history if "_annealed" in (d.get("factor_type") or "")]
         if not factors:
@@ -1286,7 +1286,7 @@ def run_training_for_optimizer(
     eval_res = trainer.evaluate()
     history = extract_loss_history(trainer.state.log_history)
 
-    # Diagnostics (KFAC/Saber only)
+    # Diagnostics (KFAC/Sahabose only)
     diagnostics = aggregate_diagnostics(opt)
 
     return {

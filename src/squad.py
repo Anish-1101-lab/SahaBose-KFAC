@@ -1,11 +1,11 @@
 """
 Comparative fine-tuning of LLaMA-3.2-1B on SQuAD using LoRA.
-Compares SABER-KFAC against Baseline AdamW tracking:
+Compares SAHABOSE-KFAC against Baseline AdamW tracking:
 - Clock time
 - Peak memory usage
 - Evaluation Loss (Accuracy substitute for simplicity)
 
-Loads SABER-KFAC from the shared optimizer implementation under src/saber-optim.
+Loads SAHABOSE-KFAC from the shared optimizer implementation under src/sahabose-kfac.
 """
 
 import argparse
@@ -32,12 +32,10 @@ SRC_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if SRC_ROOT not in sys.path:
     sys.path.insert(0, SRC_ROOT)
 
-from saber_optim_loader import load_saber_kfac
-from plot_utils import extract_loss_history, plot_loss_histories
+from sahabose_kfac import SahaboseKFAC
+from utils import extract_loss_history, plot_loss_histories
 
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-
-SaberKFAC = load_saber_kfac()
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate LoRA on SQuAD (Optimizers Comparison)")
@@ -59,7 +57,7 @@ def parse_args():
     parser.add_argument("--output-dir", type=str, default="./squad_lora_eval")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--use-wandb", action="store_true", help="Enable W&B logging")
-    parser.add_argument("--wandb-project", type=str, default="saber-kfac-squad")
+    parser.add_argument("--wandb-project", type=str, default="sahabose-kfac-squad")
     return parser.parse_args()
 
 
@@ -115,7 +113,7 @@ def get_optimizer(opt_name, model, args):
         )
     elif opt_name == "Vanilla KFAC":
         # Vanilla KFAC: standard inversion, no Saha annealing, no Bose
-        return SaberKFAC(
+        return SahaboseKFAC(
             model,
             lr=args.learning_rate,
             update_freq=10,
@@ -130,11 +128,11 @@ def get_optimizer(opt_name, model, args):
             warmup_steps=0,
             trainable_only=True,
         )
-    elif opt_name == "SABER-KFAC":
-        # SABER-KFAC: full Saha annealing + Bose condensation.
+    elif opt_name == "SAHABOSE-KFAC":
+        # SAHABOSE-KFAC: full Saha annealing + Bose condensation.
         # lp_tail=0.01 gave tail_weight=100 >> head_weight~1 (inverted BOSE).
         # lp_tail=10.0 → tail_weight=0.1 < head_weight~1/(eig+1e-4)≈1 for eig~1 ✓
-        return SaberKFAC(
+        return SahaboseKFAC(
             model,
             lr=args.learning_rate,
             update_freq=10,
@@ -325,7 +323,7 @@ def main():
         peft_model.print_trainable_parameters()
         return peft_model
 
-    optimizers_to_run = ["AdamW", "SGD", "Vanilla KFAC", "SABER-KFAC", "EKFAC", "Shampoo"]
+    optimizers_to_run = ["AdamW", "SGD", "Vanilla KFAC", "SAHABOSE-KFAC", "EKFAC", "Shampoo"]
     results = {}
 
     for opt_name in optimizers_to_run:
