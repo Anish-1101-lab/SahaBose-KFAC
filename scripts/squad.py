@@ -28,10 +28,8 @@ from transformers import (
     TrainerCallback,
 )
 
-SRC_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if SRC_ROOT not in sys.path:
-    sys.path.insert(0, SRC_ROOT)
-
+# --- local ---
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from sahabose_kfac import SahaboseKFAC
 from utils import extract_loss_history, load_config, plot_loss_histories
 

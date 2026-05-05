@@ -21,8 +21,8 @@ from transformers import (
     TrainingArguments,
 )
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-sys.path.insert(0, os.path.dirname(__file__))
+# --- local ---
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from sahabose_kfac import SahaboseKFAC
 from utils import load_config
 

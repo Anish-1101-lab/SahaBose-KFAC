@@ -12,7 +12,8 @@ from .layers import (
     row_count_for_param,
 )
 from .operators import bose_operator, saha_operator
-from .utils import KFACUtils, SahaScheduler
+from .kfac import KFAC
+from .utils import SahaScheduler
 
 
 class SahaboseKFAC(optim.Optimizer):
@@ -130,7 +131,7 @@ class SahaboseKFAC(optim.Optimizer):
         optimizer never sees the layers it is supposed to precondition.
         """
         for name, module in self.model.named_modules():
-            layer_type = KFACUtils.get_layer_type(module)
+            layer_type = KFAC.get_layer_type(module)
             if layer_type is None:
                 continue
             if self.trainable_only and not self._module_has_trainable_params(module, layer_type):
@@ -236,7 +237,7 @@ class SahaboseKFAC(optim.Optimizer):
             return
 
         layer_type = state["layer_type"]
-        a_raw, g_raw = KFACUtils.extract_factors(
+        a_raw, g_raw = KFAC.extract_factors(
             module, state["last_input"], state["last_grad_output"]
         )
 
@@ -265,22 +266,22 @@ class SahaboseKFAC(optim.Optimizer):
 
         if layer_type in {"embedding", "positional_embedding"}:
             a_cov = a_raw
-            g_cov = KFACUtils.compute_cov(g_raw)
+            g_cov = KFAC.compute_cov(g_raw)
             state["a_is_diag"] = True
         else:
             in_dim = a_raw.shape[1] if a_raw.dim() == 2 else None
             if in_dim is not None and in_dim > self.max_full_factor_dim:
-                a_cov = KFACUtils.compute_diag_cov(a_raw)
+                a_cov = KFAC.compute_diag_cov(a_raw)
                 state["a_is_diag"] = True
             else:
-                a_cov = KFACUtils.compute_cov(a_raw)
+                a_cov = KFAC.compute_cov(a_raw)
 
             out_dim = g_raw.shape[1] if g_raw.dim() == 2 else None
             if out_dim is not None and out_dim > self.max_full_factor_dim:
-                g_cov = KFACUtils.compute_diag_cov(g_raw)
+                g_cov = KFAC.compute_diag_cov(g_raw)
                 state["g_is_diag"] = True
             else:
-                g_cov = KFACUtils.compute_cov(g_raw)
+                g_cov = KFAC.compute_cov(g_raw)
 
         if a_cov is not None and a_cov.is_floating_point():
             a_cov = a_cov.float()

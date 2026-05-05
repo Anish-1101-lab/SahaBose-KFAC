@@ -25,8 +25,10 @@ Dataset: AnyModal/flickr30k
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import sys
 import time
 
 import matplotlib.pyplot as plt
@@ -41,6 +43,8 @@ from transformers import (
     TrainingArguments,
 )
 
+# --- local ---
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from sahabose_kfac import (
     SahaboseKFAC,
     audit_sahabose_coverage,
@@ -751,12 +755,15 @@ def run_training(
     }
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="BLIP captioning on Flickr30k")
+    parser.add_argument("--config", required=True, metavar="PATH",
+                        help="Path to YAML config file (e.g. configs/image_captioning_blip.yaml)")
+    return load_config(parser.parse_args().config)
+
+
 def main():
-    import argparse as _argparse
-    _p = _argparse.ArgumentParser(description="BLIP captioning on Flickr30k")
-    _p.add_argument("--config", required=True, metavar="PATH",
-                    help="Path to YAML config file (e.g. configs/image_captioning_blip.yaml)")
-    _cfg = load_config(_p.parse_args().config)
+    _cfg = parse_args()
 
     # Inject config values into module-level constants so all
     # functions and class methods that reference them pick up

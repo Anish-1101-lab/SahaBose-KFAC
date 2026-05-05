@@ -1,0 +1,109 @@
+# ==============================================================================
+# VQAv2 fine-tuning config: PaliGemma + LoRA, optimizer comparison
+# Run: python scripts/vqa.py --config configs/vqa.yaml
+#
+# Eval note: eval_loss is CLM cross-entropy on answer tokens only — the
+# collator masks the prefix/question tokens. This is a training proxy,
+# NOT actual VQA accuracy (no answer generation or exact-match scoring).
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# Optimizers to compare (subset or all):
+#   "adamw"    — HuggingFace Trainer built-in AdamW
+#   "sahabose" — SAHABOSE-KFAC (Saha annealing + Bose condensation)
+#   "kfac"     — Vanilla KFAC (enable_bose=False, no spectral shaping)
+#   "ekfac"    — Eigenvalue-corrected KFAC
+#   "shampoo"  — Shampoo second-order optimizer
+# ------------------------------------------------------------------------------
+optimizers_to_run: ["adamw", "sahabose", "kfac", "ekfac", "shampoo"]
+
+# ------------------------------------------------------------------------------
+# Model & dataset
+# ------------------------------------------------------------------------------
+model_name: "google/paligemma-3b-mix-224"
+train_repo: "Multimodal-Fatima/VQAv2_train"
+val_ratio: 0.1              # fraction of training split used as validation
+
+max_train_samples: 20000    # cap training examples (set to null for full dataset)
+max_val_samples: 5000       # cap validation examples
+max_length: 256             # max token length for collator padding/truncation
+map_num_proc: 4             # num_proc for dataset.map(); set to 1 to disable multiproc
+
+# ------------------------------------------------------------------------------
+# LoRA
+# ------------------------------------------------------------------------------
+lora_rank: 8
+lora_alpha: 16
+lora_dropout: 0.05
+lora_targets: ["q_proj", "v_proj"]
+
+# ------------------------------------------------------------------------------
+# Training loop
+# ------------------------------------------------------------------------------
+epochs: 1
+batch_size: 4
+eval_batch_size: 4
+grad_accum: 4               # effective batch = batch_size * grad_accum per device
+bf16: true                  # enable bfloat16 (CUDA only; ignored on CPU)
+log_interval: 50            # logging_steps for Trainer
+seed: 42
+output_dir: "./vqa_results"
+
+# DataLoader
+num_workers: 4
+prefetch_factor: 2
+pin_memory: true
+
+# ------------------------------------------------------------------------------
+# AdamW hyperparameters
+# ------------------------------------------------------------------------------
+adamw_lr: 5.0e-5
+adamw_weight_decay: 0.01
+adamw_warmup_ratio: 0.1     # fraction of total steps used for LR warmup
+max_grad_norm: 1.0          # gradient clipping (applied to AdamW only)
+
+# ------------------------------------------------------------------------------
+# SAHABOSE-KFAC hyperparameters
+# Full second-order optimizer with Saha spectral annealing + Bose condensation.
+# ------------------------------------------------------------------------------
+sahabose_lr: 1.0e-4
+sahabose_damping: 0.1       # Tikhonov damping added to Kronecker factors
+sahabose_update_freq: 10    # steps between Kronecker factor updates
+sahabose_momentum: 0.9
+sahabose_weight_decay: 0.01
+sahabose_warmup_steps: 200  # steps to warm alpha from alpha_min to alpha_max
+sahabose_max_full_factor_dim: 2048  # factors larger than this use diagonal approx
+sahabose_enable_bose: true
+sahabose_lp_tail: 10.0      # Lp penalty for tail eigenvalues (higher = more suppression)
+sahabose_mass_target: 0.7   # fraction of eigenvalue mass classified as "head"
+
+# ------------------------------------------------------------------------------
+# Vanilla KFAC hyperparameters (enable_bose=False, no spectral shaping)
+# ------------------------------------------------------------------------------
+kfac_lr: 1.0e-4
+kfac_damping: 0.1
+kfac_update_freq: 10
+kfac_momentum: 0.9
+kfac_weight_decay: 0.01
+kfac_warmup_steps: 200
+kfac_max_full_factor_dim: 2048
+
+# ------------------------------------------------------------------------------
+# EKFAC hyperparameters
+# ------------------------------------------------------------------------------
+ekfac_lr: 1.0e-4
+ekfac_momentum: 0.9
+ekfac_weight_decay: 0.01
+ekfac_update_freq: 10
+ekfac_epsilon: 1.0e-4       # eigenvalue floor for numerical stability
+ekfac_max_full_factor_dim: 2048
+
+# ------------------------------------------------------------------------------
+# Shampoo hyperparameters
+# ------------------------------------------------------------------------------
+shampoo_lr: 1.0e-4
+shampoo_momentum: 0.9
+shampoo_weight_decay: 0.01
+shampoo_update_freq: 10
+shampoo_epsilon: 1.0e-4
+shampoo_max_full_factor_dim: 2048

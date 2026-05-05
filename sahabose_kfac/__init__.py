@@ -18,12 +18,13 @@ from .layers import (
 )
 from .operators import bose_operator, get_lambdas, saha_operator
 from .optimizer import SahaboseKFAC
-from .sahabose_coverage import (
+from .kfac import KFAC
+from .utils import (
+    SahaScheduler,
     audit_sahabose_coverage,
     format_sahabose_coverage,
     validate_sahabose_coverage,
 )
-from .utils import KFACUtils, SahaScheduler
 
 
 def load_sahabose_kfac():
@@ -33,7 +34,7 @@ def load_sahabose_kfac():
 
 __all__ = [
     "SahaboseKFAC",
-    "KFACUtils",
+    "KFAC",
     "SahaScheduler",
     "audit_sahabose_coverage",
     "bose_operator",

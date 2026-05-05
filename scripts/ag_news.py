@@ -5,6 +5,7 @@ Metrics: Accuracy, Eval Loss, Train Loss.
 Diagnostics (for KFAC/Sahabose): Max LogDet, Mean Condition Number, Mean Condensation (k*), Mean Effective Rank.
 """
 
+import argparse
 import gc
 import json
 import math
@@ -20,7 +21,6 @@ import torch.nn.functional as F
 import torch.optim as optim
 from datasets import load_dataset
 from peft import LoraConfig, TaskType, get_peft_model
-from utils import extract_loss_history, load_config, plot_loss_histories
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
@@ -30,9 +30,9 @@ from transformers import (
     TrainingArguments,
 )
 
-# Add the project root to sys.path so the local `optims` package (under src/)
-# is importable when this script is run from outside the src/ directory.
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+# --- local ---
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from utils import extract_loss_history, load_config, plot_loss_histories
 
 # ==============================================================================
 # SAHABOSE-KFAC EMBEDDED IMPLEMENTATION
@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 # ==============================================================================
 
 
-class KFACUtils:
+class KFAC:
     """Utilities for extracting and computing K-FAC Kronecker factors."""
 
     @staticmethod
@@ -63,7 +63,7 @@ class KFACUtils:
     def extract_factors(
         layer: nn.Module, input: torch.Tensor, grad_output: torch.Tensor
     ):
-        layer_type = KFACUtils.get_layer_type(layer)
+        layer_type = KFAC.get_layer_type(layer)
 
         if layer_type == "linear":
             a = input[0] if isinstance(input, tuple) else input
@@ -322,7 +322,7 @@ class SahaboseKFAC(optim.Optimizer):
 
     def _register_hooks(self):
         for _, module in self.model.named_modules():
-            layer_type = KFACUtils.get_layer_type(module)
+            layer_type = KFAC.get_layer_type(module)
             if layer_type is None:
                 continue
             if self.trainable_only and not self._module_has_trainable_params(
@@ -371,7 +371,7 @@ class SahaboseKFAC(optim.Optimizer):
             return
 
         layer_type = state["layer_type"]
-        a_raw, g_raw = KFACUtils.extract_factors(
+        a_raw, g_raw = KFAC.extract_factors(
             module, state["last_input"], state["last_grad_output"]
         )
 
@@ -400,22 +400,22 @@ class SahaboseKFAC(optim.Optimizer):
 
         if layer_type == "embedding":
             a_cov = a_raw
-            g_cov = KFACUtils.compute_cov(g_raw)
+            g_cov = KFAC.compute_cov(g_raw)
             state["a_is_diag"] = True
         else:
             in_dim = a_raw.shape[1] if a_raw.dim() == 2 else None
             if in_dim is not None and in_dim >= self.max_full_factor_dim:
-                a_cov = KFACUtils.compute_diag_cov(a_raw)
+                a_cov = KFAC.compute_diag_cov(a_raw)
                 state["a_is_diag"] = True
             else:
-                a_cov = KFACUtils.compute_cov(a_raw)
+                a_cov = KFAC.compute_cov(a_raw)
 
             out_dim = g_raw.shape[1] if g_raw.dim() == 2 else None
             if out_dim is not None and out_dim >= self.max_full_factor_dim:
-                g_cov = KFACUtils.compute_diag_cov(g_raw)
+                g_cov = KFAC.compute_diag_cov(g_raw)
                 state["g_is_diag"] = True
             else:
-                g_cov = KFACUtils.compute_cov(g_raw)
+                g_cov = KFAC.compute_cov(g_raw)
 
         if a_cov is not None and a_cov.is_floating_point():
             a_cov = a_cov.float()
@@ -1286,24 +1286,15 @@ def run_training_for_optimizer(
     }
 
 
-def main():
-    # ------------------------------------------------------------------
-    # Config loading — all hyperparameters come from the YAML file.
-    # Edit configs/ag_news.yaml to change model, dataset, LoRA, or
-    # optimizer settings without touching this script.
-    # ------------------------------------------------------------------
-    import argparse
+def parse_args():
     parser = argparse.ArgumentParser(description="AG News LoRA optimizer benchmark")
     parser.add_argument("--config", required=True, metavar="PATH",
                         help="Path to YAML config file (e.g. configs/ag_news.yaml)")
-    args = load_config(parser.parse_args().config)
+    return load_config(parser.parse_args().config)
 
-    # args fields used throughout:
-    #   args.model_name, args.dataset_size, args.eval_size, args.max_length
-    #   args.epochs, args.batch_size, args.learning_rate (AdamW/SGD base LR)
-    #   args.warmup_ratio, args.max_grad_norm, args.seed, args.output_dir
-    #   args.optimizers (list), args.use_wandb, args.wandb_project
-    #   args.lora_r, args.lora_alpha, args.lora_dropout
+
+def main():
+    args = parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
     torch.manual_seed(args.seed)
 

@@ -3,6 +3,7 @@ Text-Image Retrieval: SigLIP on Flickr30k.
 Tracks train_loss, I2T/T2I Recall@1, and optimizer diagnostics (Max LogDet, Mean Kappa, Mean k*, Mean r_eff).
 Follows the same reporting pattern as ag_news.py / snli.py / squad.py.
 """
+import argparse
 import copy
 import gc
 import inspect
@@ -17,8 +18,8 @@ from datasets import load_dataset
 from torch.utils.data import Dataset
 from transformers import SiglipModel, SiglipProcessor, Trainer, TrainerCallback, TrainingArguments
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-sys.path.insert(0, os.path.dirname(__file__))
+# --- local ---
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from sahabose_kfac import SahaboseKFAC
 from utils import load_config
 
@@ -380,16 +381,6 @@ class SiglipTrainer(Trainer):
                 max_full_factor_dim=SHAMPOO_MAX_FULL_FACTOR_DIM,
                 enable_diagnostics=True, diagnostics_interval=SHAMPOO_UPDATE_FREQ,
             )
-        elif self.opt_name == "ekfac":
-            from optims.ekfac import EKFAC
-            self.optimizer = EKFAC(
-                self.model,
-                lr=EKFAC_LR, momentum=EKFAC_MOMENTUM, weight_decay=EKFAC_WEIGHT_DECAY,
-                update_freq=EKFAC_UPDATE_FREQ, epsilon=EKFAC_EPSILON,
-                max_full_factor_dim=EKFAC_MAX_FULL_FACTOR_DIM,
-                trainable_only=True,
-                enable_diagnostics=True, diagnostics_interval=EKFAC_UPDATE_FREQ,
-            )
         else:
             raise ValueError(f"Unknown optimizer: {self.opt_name}")
         return self.optimizer
@@ -503,12 +494,15 @@ def run_training_for_optimizer(
 # ==============================================================================
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="SigLIP text-image retrieval on Flickr30k")
+    parser.add_argument("--config", required=True, metavar="PATH",
+                        help="Path to YAML config file (e.g. configs/text_retrieval.yaml)")
+    return load_config(parser.parse_args().config)
+
+
 def main():
-    import argparse as _argparse
-    _p = _argparse.ArgumentParser(description="SigLIP text-image retrieval on Flickr30k")
-    _p.add_argument("--config", required=True, metavar="PATH",
-                    help="Path to YAML config file (e.g. configs/text_retrieval.yaml)")
-    _cfg = load_config(_p.parse_args().config)
+    _cfg = parse_args()
 
     # Inject config values into module-level constants so all
     # helper functions and the SiglipTrainer class pick them up.
@@ -589,8 +583,10 @@ def main():
     print(f"Loading {DATASET_NAME}...")
     raw_train = load_dataset(DATASET_NAME, split="train")
     raw_val = load_dataset(DATASET_NAME, split="validation")
+
     if MAX_TRAIN_SAMPLES is not None:
         raw_train = raw_train.select(range(min(MAX_TRAIN_SAMPLES, len(raw_train))))
+
     if MAX_VAL_SAMPLES is not None:
         raw_val = raw_val.select(range(min(MAX_VAL_SAMPLES, len(raw_val))))
     print(f"Train: {len(raw_train):,} images | Val: {len(raw_val):,} images")
@@ -598,6 +594,7 @@ def main():
     print(f"Loading {SIGLIP_CHECKPOINT}...")
     processor = SiglipProcessor.from_pretrained(SIGLIP_CHECKPOINT)
     base_model = SiglipModel.from_pretrained(SIGLIP_CHECKPOINT).to(device)
+
     total = sum(p.numel() for p in base_model.parameters())
     trainable = sum(p.numel() for p in base_model.parameters() if p.requires_grad)
     print(f"Parameters: {total:,} total, {trainable:,} trainable")

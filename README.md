@@ -15,6 +15,7 @@
 ## Table of Contents
 
 - [Abstract](#abstract)
+- [Results](#results)
 - [Methodology](#methodology-sahabose-kfac-operators)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
@@ -33,7 +34,31 @@ Kronecker-Factored Approximate Curvature (KFAC) is a principled approximation to
 
 Specifically, **(i) Saha spectral annealing** replaces uniform damping with temperature-annealed, mode-wise damping in the Kronecker eigenbasis, selectively suppressing high-curvature and poorly estimated directions during early, unstable phases of training and relaxing this control as curvature estimates stabilize. **(ii) Bose curvature condensation** ranks eigenmodes by stabilized Fisher contribution and concentrates computation onto the smallest adaptive eigensubspace capturing most of the useful curvature signal, while routing the residual spectral tail through a lightweight fallback with bounded inverse gain.
 
-Together, these operators decouple stability from efficiency: Saha controls spectral brittleness, while Bose reduces overhead and limits tail-noise amplification. We evaluate SahaBose-KFAC across benchmarks spanning LLMs (SQuAD, SNLI, and text classification), VLMs (Flickr30k Captioning, VQA, and Flickr30k retrieval). Across these diverse settings, SahaBose-KFAC consistently outperforms a representative set of strong baselines — SGD, AdamW, Shampoo, and KFAC — delivering lower divergence, a broader stable hyperparameter region, and stronger downstream performance, making KFAC substantially more reliable and practical for large-scale deep learning.
+Together, these operators decouple stability from efficiency: Saha controls spectral brittleness, while Bose reduces overhead and limits tail-noise amplification. We validate SahaBose-KFAC on VLM tasks — Flickr30k image captioning and image-text retrieval — against AdamW and KFAC baselines, demonstrating matched task performance with a substantially reduced active eigensubspace (Bose condensation rank k* ≈ 436 vs. 663 for vanilla KFAC). Scripts for LLM tasks (SQuAD, SNLI, AG News) and VQA are also provided.
+
+---
+
+## Results
+
+All numbers are from runs under `src/results/`. Higher is better except where noted.
+
+### Flickr30k Image Captioning — BLIP
+
+| Optimizer | BLEU-1 | BLEU-4 | Train Loss | Mean k\* |
+|-----------|-------:|-------:|-----------:|---------:|
+| AdamW | 67.9 | 27.2 | 8.59 | — |
+| KFAC | 76.4 | 32.2 | 6.36 | 663 |
+| **SahaboseKFAC** | **76.4** | **32.2** | **6.36** | **436** |
+
+SahaboseKFAC matches KFAC quality while using ~34% fewer active eigenvectors per factor refresh.
+
+### Flickr30k Image-Text Retrieval — SigLIP
+
+| Optimizer | I2T R@1 | I2T R@5 | I2T R@10 | T2I R@1 | T2I R@5 | T2I R@10 |
+|-----------|--------:|--------:|---------:|--------:|--------:|---------:|
+| AdamW | 96.5 | 100.0 | 100.0 | 89.6 | 98.0 | 99.3 |
+| KFAC | 95.0 | 100.0 | 100.0 | 89.7 | 99.2 | 99.6 |
+| **SahaboseKFAC** | **95.0** | **100.0** | **100.0** | **89.6** | **99.2** | **99.6** |
 
 ---
 
@@ -106,33 +131,33 @@ Input: factor C, annealing exponent α_t, mass target m, damping λ_t, tail floo
 
 ### Requirements
 
-- Python 3.10+
-- PyTorch 2.0+
-- CUDA-capable GPU (recommended)
+| Package | Version | Purpose |
+|---------|---------|---------|
+| `torch` | ≥ 2.0 | Deep learning framework |
+| `numpy` | ≥ 1.24 | Numerical operations |
+| `matplotlib` | ≥ 3.7 | Plotting |
+| `transformers` | ≥ 4.38 | Model APIs (BLIP, SigLIP, Qwen2-VL, PaliGemma) |
+| `datasets` | ≥ 2.14 | HuggingFace dataset loading |
+| `peft` | ≥ 0.9 | LoRA adapter integration |
+| `accelerate` | ≥ 0.27 | Distributed training utilities |
+| `sentencepiece` | ≥ 0.1.99 | Tokenizer backend |
+| `pyyaml` | ≥ 6.0 | Config file parsing |
+| `tensorboard` | ≥ 2.14 | Profiling trace viewer |
+| `sacrebleu` | — | BLEU evaluation |
+| `pytest` | ≥ 7.4 | Test runner |
 
 ### Install
 
 ```bash
-# Clone the repository
 git clone https://github.com/Rishik00/SAHABOSE-KFAC.git
 cd SAHABOSE-KFAC
 
-# Create and activate a virtual environment
 python -m venv .venv
 source .venv/bin/activate        # Linux / macOS
 # .venv\Scripts\Activate.ps1    # Windows PowerShell
 
 pip install -r requirements.txt
 ```
-
-### Key dependencies
-
-| Package | Purpose |
-|---------|---------|
-| `torch>=2.0` | Deep learning framework |
-| `transformers` | Model APIs (BLIP, SigLIP, Qwen2-VL, PaliGemma) |
-| `datasets` | HuggingFace dataset loading |
-| `peft` | LoRA adapter integration |
 
 ---
 
@@ -142,57 +167,93 @@ pip install -r requirements.txt
 
 ```python
 import sys
-sys.path.insert(0, "path/to/SAHABOSE-KFAC/src")
+sys.path.insert(0, "/path/to/SABER-KFAC")  # repo root
 
-from sahabose_kfac import SahaboseKFAC
+import torch
+import torch.nn as nn
+from sahabose_kfac import SahaboseKFAC, SahaScheduler
 
-optimizer = SahaboseKFAC(model, lr=1e-3, update_freq=10)
+model = nn.Sequential(nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, 10))
+dataloader = ...   # your DataLoader
+criterion = nn.CrossEntropyLoss()
 
-# Standard training loop
-for batch in dataloader:
-    loss = model(batch)
+optimizer = SahaboseKFAC(
+    model,
+    lr=1e-3,
+    damping=1e-3,
+    mass_target=0.9,    # Bose: retain 90% of curvature mass in the head subspace
+    alpha_min=0.3,      # Saha: start with strong spectral compression
+    warmup_steps=1000,  # Saha: steps to anneal alpha from alpha_min to 1.0
+    update_freq=100,    # refresh Kronecker factors every 100 steps
+)
+
+for batch_x, batch_y in dataloader:
+    loss = criterion(model(batch_x), batch_y)
     loss.backward()
     optimizer.step()
     optimizer.zero_grad()
 ```
 
-The public import surface is the package `src/sahabose_kfac/`, which exports the optimizer from its `__init__.py`.
+For LoRA fine-tuning, pass `lora_only=True` to restrict preconditioning to adapter parameters:
+
+```python
+from peft import get_peft_model, LoraConfig
+model = get_peft_model(base_model, LoraConfig(...))
+
+optimizer = SahaboseKFAC(model, lr=1e-3, lora_only=True, update_freq=50)
+```
+
+To confirm which layers are being preconditioned:
+
+```python
+from sahabose_kfac import audit_sahabose_coverage, format_sahabose_coverage
+report = audit_sahabose_coverage(model)
+print(format_sahabose_coverage(report))
+```
 
 ### 2. Run a supported experiment
 
 ```bash
 # Flickr30k captioning with BLIP
-python src/image_captioning_blip.py
-
-# Flickr30k captioning with Qwen2-VL
-python src/image_captioning_qwen.py
-
-# COCO captioning with PaliGemma + LoRA
-python src/coco_image_captioning.py
+python scripts/image_captioning_blip.py --config configs/image_captioning_blip.yaml
 
 # Flickr30k image-text retrieval with SigLIP
-python src/train_text_retrieval_siglip.py
+python scripts/text_retrieval.py --config configs/text_retrieval.yaml
+
+# AG News text classification with Gemma-2-9b + LoRA
+python scripts/ag_news.py --config configs/ag_news.yaml
+
+# SNLI with Gemma-2-9b + LoRA
+python scripts/snli.py --config configs/snli.yaml
+
+# SQuAD with LLaMA-3.2-1B + LoRA
+python scripts/squad.py --config configs/squad.yaml
+
+# VQAv2 with PaliGemma + LoRA
+python scripts/vqa.py --config configs/vqa.yaml
 ```
 
 ### 3. Run the optimizer test suite
 
 ```bash
-pytest src/sahabose_kfac/tests -v
-pytest src/sahabose_kfac/tests/test_sahabose_kfac.py -v
+pytest sahabose_kfac/tests -v
 ```
 
-See [QUICKSTART.md](QUICKSTART.md) for a more detailed walkthrough including key hyperparameters and experiment configuration.
+See [QUICKSTART.md](QUICKSTART.md) for a detailed walkthrough including key hyperparameters and experiment configuration.
 
 ---
 
 ## Supported Experiments
 
-| Task | Model | Dataset | Script | Status |
+| Task | Model | Dataset | Script | Config |
 |------|-------|---------|--------|--------|
-| Image captioning | BLIP | Flickr30k | `src/image_captioning_blip.py` | Supported |
-| Image captioning | Qwen2-VL | Flickr30k | `src/image_captioning_qwen.py` | Supported |
-| Image captioning | PaliGemma + LoRA | COCO 2014 | `src/coco_image_captioning.py` | Supported |
-| Image-text retrieval | SigLIP | Flickr30k | `src/train_text_retrieval_siglip.py` | Supported |
+| Image captioning | BLIP | Flickr30k | `scripts/image_captioning_blip.py` | `configs/image_captioning_blip.yaml` |
+| Image captioning | Qwen2-VL | Flickr30k | `scripts/image_captioning.py` | `configs/image_captioning.yaml` |
+| Image-text retrieval | SigLIP | Flickr30k | `scripts/text_retrieval.py` | `configs/text_retrieval.yaml` |
+| Text classification | Gemma-2-9b + LoRA | AG News | `scripts/ag_news.py` | `configs/ag_news.yaml` |
+| Natural language inference | Gemma-2-9b + LoRA | SNLI | `scripts/snli.py` | `configs/snli.yaml` |
+| Reading comprehension | LLaMA-3.2-1B + LoRA | SQuAD | `scripts/squad.py` | `configs/squad.yaml` |
+| Visual question answering | PaliGemma + LoRA | VQAv2 | `scripts/vqa.py` | `configs/vqa.yaml` |
 
 ---
 
@@ -214,60 +275,39 @@ The optimizer supports preconditioning for:
 ## Repository Layout
 
 ```text
-SAHABOSE-KFAC/
+SABER-KFAC/
   README.md
   QUICKSTART.md
   requirements.txt
-  src/
-    sahabose_kfac/
-      __init__.py                # Public package exports
-      optimizer.py               # Main SahaBose-KFAC optimizer
-      operators.py               # Saha and Bose spectral operators
-      layers.py                  # Per-layer preconditioning logic
-      utils.py                   # Factor extraction and scheduler utilities
-      sahabose_coverage.py       # Layer coverage audit helper
-      tests/                     # Optimizer unit tests
-    optims/
-      ekfac.py                   # Baseline EKFAC implementation
-      shampoo.py                 # Baseline Shampoo implementation
-    utils.py                     # Shared plotting, logging, and JSON helpers
+  sahabose_kfac/            # Optimizer package (importable from repo root)
+    __init__.py             # Public exports: SahaboseKFAC, KFAC, SahaScheduler, ...
+    optimizer.py            # Main SahaBose-KFAC optimizer
+    kfac.py                 # Vanilla KFAC baseline
+    operators.py            # Saha and Bose spectral operators
+    layers.py               # Per-layer preconditioning logic
+    utils.py                # SahaScheduler and factor utilities
+    sahabose_coverage.py    # Layer coverage audit helper
+    tests/                  # Optimizer unit tests
+  scripts/                  # Training scripts (one per task)
     image_captioning_blip.py
     image_captioning.py
     text_retrieval.py
+    ag_news.py
     snli.py
     squad.py
+    vqa.py
+    utils.py                # Shared plotting, logging, and JSON helpers
+  configs/                  # Per-experiment YAML configs
+    image_captioning_blip.yaml
+    image_captioning.yaml
+    text_retrieval.yaml
+    ag_news.yaml
+    snli.yaml
+    squad.yaml
+    vqa.yaml
+  optims/
+    shampoo.py            # Baseline Shampoo implementation
 ```
-
-### Core Optimizer Path
-
-The canonical implementation lives at [`src/sahabose_kfac/optimizer.py`](src/sahabose_kfac/optimizer.py). The package initializer [`src/sahabose_kfac/__init__.py`](src/sahabose_kfac/__init__.py) exposes `SahaboseKFAC`, `load_sahabose_kfac()`, and the coverage helpers.
-
----
-
-## Reproducibility
-
-### Environment
-
-- Python 3.10+ recommended
-- PyTorch, Transformers, Datasets, and PEFT required for all maintained training scripts
-- `requirements.txt` captures the baseline environment
-
-### Reproducing a run
-
-For research-grade reruns, record:
-
-| Parameter | Where to find it |
-|-----------|-----------------|
-| Script used | Filename + git commit |
-| Model identifier | Script-local `MODEL_NAME` or equivalent |
-| Dataset split / subset size | Script-local config |
-| Optimizer name and hyperparameters | Script-local config |
-| `update_freq` | Optimizer constructor |
-| `max_full_factor_dim` | Optimizer constructor |
-| Random seed | Script-local config |
-| Hardware | GPU model and count |
-
-A reproducible run should also preserve: the generated metrics JSON, any produced plots, and checkpoints saved by the script. The current scripts are not normalized behind a single configuration system, so exact reproduction still depends on preserving script-local settings.
 
 ---
 

@@ -1,18 +1,17 @@
 """
 Shared utilities for the SAHABOSE-KFAC optimizer.
 
-SahaScheduler : cosine warmup schedule for the Saha annealing exponent alpha.
-KFACUtils     : static helpers for layer-type detection, Kronecker factor
-                extraction (linear, conv2d, layernorm, embedding, RNN, MHA,
-                positional embedding), and covariance computation.
+SahaScheduler              : cosine warmup schedule for the Saha annealing exponent alpha.
+audit_sahabose_coverage    : returns a detailed coverage breakdown dict.
+validate_sahabose_coverage : like audit, but raises ValueError if any parameters
+                             are neither preconditioned nor explicitly allowlisted.
+format_sahabose_coverage   : formats a coverage dict as a human-readable one-liner.
 """
 
+from __future__ import annotations
 import math
-
-import torch
+from typing import Iterable
 import torch.nn as nn
-import torch.nn.functional as F
-
 
 class SahaScheduler:
     """Cosine warmup schedule for the Saha annealing parameter alpha."""
@@ -31,187 +30,138 @@ class SahaScheduler:
         return self.alpha_min + (self.alpha_max - self.alpha_min) * progress
 
 
-def _is_positional_embedding_module(layer: nn.Module) -> bool:
-    class_embedding = getattr(layer, "class_embedding", None)
-    position_embedding = getattr(layer, "position_embedding", None)
-    return isinstance(class_embedding, nn.Parameter) and isinstance(position_embedding, nn.Parameter)
+def _preview_names(names: list[str], limit: int = 8) -> list[str]:
+    return names[:limit]
+
+def _supported_param_ids(model: nn.Module, *, include_mha: bool) -> set[int]:
+    supported = set()
+    for module in model.modules():
+        if isinstance(module, (nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding)):
+            for attr in ("weight", "bias"):
+                param = getattr(module, attr, None)
+                if param is not None and getattr(param, "requires_grad", False):
+                    supported.add(id(param))
+
+        if include_mha and isinstance(module, nn.MultiheadAttention):
+            for attr in ("in_proj_weight", "in_proj_bias"):
+                param = getattr(module, attr, None)
+                if param is not None and getattr(param, "requires_grad", False):
+                    supported.add(id(param))
+
+    return supported
 
 
-class KFACUtils:
-    """Utilities for extracting and computing K-FAC Kronecker factors."""
+def audit_sahabose_coverage(
+    model: nn.Module,
+    *,
+    fallback_name_tokens: Iterable[str] = (),
+    include_mha: bool = False,
+) -> dict:
+    fallback_tokens = tuple(sorted(set(fallback_name_tokens)))
+    supported_ids = _supported_param_ids(model, include_mha=include_mha)
 
-    @staticmethod
-    def get_layer_type(layer):
-        if isinstance(layer, nn.Linear):
-            return "linear"
-        if isinstance(layer, nn.Conv2d):
-            return "conv2d"
-        if isinstance(layer, nn.LayerNorm):
-            return "layernorm"
-        if _is_positional_embedding_module(layer):
-            return "positional_embedding"
-        if isinstance(layer, nn.Embedding):
-            return "embedding"
-        if isinstance(layer, nn.RNN):
-            return "rnn"
-        if isinstance(layer, nn.MultiheadAttention):
-            return "mha"
-        return None
+    total_params = 0
+    supported_params = 0
+    fallback_params = 0
+    unsupported_params = 0
 
-    @staticmethod
-    def extract_factors(layer: nn.Module, input: torch.Tensor, grad_output: torch.Tensor):
-        layer_type = KFACUtils.get_layer_type(layer)
+    total_tensors = 0
+    supported_tensors = 0
+    fallback_tensors = 0
+    unsupported_tensors = 0
 
-        if layer_type == "linear":
-            a = input[0] if isinstance(input, tuple) else input
-            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
+    fallback_names: list[str] = []
+    unsupported_names: list[str] = []
 
-            if a.dim() == 3:
-                a = a.reshape(-1, a.shape[-1])
-            if g.dim() == 3:
-                g = g.reshape(-1, g.shape[-1])
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
 
-            if layer.bias is not None:
-                ones = torch.ones_like(a[:, :1])
-                a = torch.cat([a, ones], dim=1)
+        count = param.numel()
+        total_params += count
+        total_tensors += 1
 
-            return a, g
+        if id(param) in supported_ids:
+            supported_params += count
+            supported_tensors += 1
+            continue
 
-        if layer_type == "conv2d":
-            a = input[0] if isinstance(input, tuple) else input
-            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
+        if any(token in name for token in fallback_tokens):
+            fallback_params += count
+            fallback_tensors += 1
+            fallback_names.append(name)
+            continue
 
-            k_h, k_w = layer.kernel_size
-            padding = layer.padding
-            if isinstance(padding, str):
-                if padding == "valid":
-                    padding = (0, 0)
-                elif padding == "same":
-                    # Approximate symmetric padding for factor extraction.
-                    # This matches the common odd-kernel case used by vision models.
-                    padding = (k_h // 2, k_w // 2)
-                else:
-                    raise ValueError(f"Unsupported Conv2d padding mode: {padding}")
-            a_unfolded = F.unfold(
-                a,
-                kernel_size=(k_h, k_w),
-                dilation=layer.dilation,
-                padding=padding,
-                stride=layer.stride,
-            )
-            a_expanded = a_unfolded.transpose(1, 2).reshape(-1, a_unfolded.size(1))
+        unsupported_params += count
+        unsupported_tensors += 1
+        unsupported_names.append(name)
 
-            if layer.bias is not None:
-                ones = torch.ones_like(a_expanded[:, :1])
-                a_expanded = torch.cat([a_expanded, ones], dim=1)
+    def pct(n: int) -> float:
+        if total_params == 0:
+            return 0.0
+        return 100.0 * n / total_params
 
-            g_expanded = g.permute(0, 2, 3, 1).reshape(-1, g.size(1))
-            return a_expanded, g_expanded
-
-        if layer_type == "layernorm":
-            x = input[0] if isinstance(input, tuple) else input
-            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
-
-            feature_dim = x.shape[-1]
-            x_flat = x.reshape(-1, feature_dim)
-            g_flat = g.reshape(-1, feature_dim)
-
-            mean = x_flat.mean(dim=-1, keepdim=True)
-            var = x_flat.var(dim=-1, unbiased=False, keepdim=True)
-            x_hat = (x_flat - mean) / torch.sqrt(var + layer.eps)
-
-            x_hat_1d = x_hat.reshape(-1, 1)
-            ones = torch.ones_like(x_hat_1d)
-            a = torch.cat([x_hat_1d, ones], dim=1)
-
-            return a, g_flat
-
-        if layer_type == "embedding":
-            indices = input[0] if isinstance(input, tuple) else input
-            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
-
-            idx_flat = indices.reshape(-1)
-            g_flat = g.reshape(-1, g.shape[-1])
-
-            counts = torch.bincount(idx_flat, minlength=layer.num_embeddings).to(g_flat.dtype)
-            total = counts.sum().clamp(min=1.0)
-            freq = counts / total
-            return freq, g_flat
-
-        if layer_type == "positional_embedding":
-            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
-            if g is None or not isinstance(g, torch.Tensor):
-                return None, None
-
-            if g.dim() < 2:
-                return None, None
-
-            hidden_dim = g.shape[-1]
-            g_flat = g.reshape(-1, hidden_dim)
-
-            class_embedding = getattr(layer, "class_embedding", None)
-            position_embedding = getattr(layer, "position_embedding", None)
-
-            def rows_for(param):
-                if not isinstance(param, torch.Tensor) or param.numel() == 0:
-                    return 0
-                if param.dim() == 0:
-                    return 1
-                if param.shape[-1] == hidden_dim:
-                    return int(param.numel() // hidden_dim)
-                if hidden_dim > 0 and param.numel() % hidden_dim == 0:
-                    return int(param.numel() // hidden_dim)
-                return 0
-
-            total_rows = rows_for(class_embedding) + rows_for(position_embedding)
-            if total_rows <= 0:
-                seq_len = g.shape[-2] if g.dim() >= 3 else 1
-                total_rows = int(seq_len)
-
-            freq = torch.ones(total_rows, device=g_flat.device, dtype=g_flat.dtype)
-            freq = freq / freq.sum().clamp(min=1.0)
-            return freq, g_flat
-
-        if layer_type == "rnn":
-            a = input[0] if isinstance(input, tuple) else input
-            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
-
-            if a.dim() == 3:
-                a = a.reshape(-1, a.shape[-1])
-            if g.dim() == 3:
-                g = g.reshape(-1, g.shape[-1])
-
-            return a, g
-
-        if layer_type == "mha":
-            a = input[0] if isinstance(input, tuple) else input
-            g = grad_output[0] if isinstance(grad_output, tuple) else grad_output
-
-            if a.dim() == 3:
-                a = a.reshape(-1, a.shape[-1])
-            if g.dim() == 3:
-                g = g.reshape(-1, g.shape[-1])
-
-            return a, g
-
-        return None, None
-
-    @staticmethod
-    def compute_cov(data: torch.Tensor):
-        if data is None:
-            return None
-        if data.dim() != 2:
-            raise ValueError("compute_cov expects a 2D tensor")
-        batch_size = data.size(0)
-        return torch.matmul(data.t(), data) / batch_size
-
-    @staticmethod
-    def compute_diag_cov(data: torch.Tensor):
-        if data is None:
-            return None
-        if data.dim() != 2:
-            raise ValueError("compute_diag_cov expects a 2D tensor")
-        return (data * data).mean(dim=0)
+    return {
+        "total_trainable_params": total_params,
+        "total_trainable_tensors": total_tensors,
+        "supported_trainable_params": supported_params,
+        "supported_trainable_tensors": supported_tensors,
+        "fallback_trainable_params": fallback_params,
+        "fallback_trainable_tensors": fallback_tensors,
+        "unsupported_trainable_params": unsupported_params,
+        "unsupported_trainable_tensors": unsupported_tensors,
+        "supported_ratio_pct": pct(supported_params),
+        "fallback_ratio_pct": pct(fallback_params),
+        "unsupported_ratio_pct": pct(unsupported_params),
+        "fallback_name_tokens": list(fallback_tokens),
+        "fallback_param_names_preview": _preview_names(fallback_names),
+        "unsupported_param_names_preview": _preview_names(unsupported_names),
+    }
 
 
-__all__ = ["SahaScheduler", "KFACUtils"]
+def validate_sahabose_coverage(
+    model: nn.Module,
+    *,
+    fallback_name_tokens: Iterable[str] = (),
+    include_mha: bool = False,
+    label: str = "SAHABOSE-KFAC/KFAC comparison",
+) -> dict:
+    summary = audit_sahabose_coverage(
+        model,
+        fallback_name_tokens=fallback_name_tokens,
+        include_mha=include_mha,
+    )
+    if summary["unsupported_trainable_tensors"] > 0:
+        preview = ", ".join(summary["unsupported_param_names_preview"])
+        extra = (
+            summary["unsupported_trainable_tensors"]
+            - len(summary["unsupported_param_names_preview"])
+        )
+        if extra > 0:
+            preview = f"{preview}, ... (+{extra} more)"
+        raise ValueError(
+            f"{label} requires every trainable parameter to be either "
+            "preconditioned directly or explicitly allowlisted as momentum "
+            f"fallback. Unsupported parameters: {preview}"
+        )
+    return summary
+
+
+def format_sahabose_coverage(summary: dict) -> str:
+    return (
+        "Coverage: "
+        f"supported {summary['supported_ratio_pct']:.4f}% "
+        f"({summary['supported_trainable_params']:,} params) | "
+        f"fallback {summary['fallback_ratio_pct']:.4f}% "
+        f"({summary['fallback_trainable_params']:,} params) | "
+        f"unsupported {summary['unsupported_ratio_pct']:.4f}% "
+        f"({summary['unsupported_trainable_params']:,} params)"
+    )
+
+
+__all__ = [
+    "SahaScheduler",
+    "audit_sahabose_coverage",
+    "format_sahabose_coverage",
+    "validate_sahabose_coverage",
+]
