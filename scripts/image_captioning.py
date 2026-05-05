@@ -2,11 +2,6 @@
 Image Captioning: BLIP on Flickr30k (full fine-tune).
 Tracks train_loss, BLEU-4, and optimizer diagnostics (Max LogDet, Mean Kappa, Mean k*, Mean r_eff).
 Saves full model checkpoints at mid-training and end of training.
-Follows the same reporting pattern as ag_news.py / snli.py / squad.py.
-
-Note: PEFT LoRA is not used here because BLIP's custom seq2seq architecture (fused qkv vision
-encoder + BERT text decoder) is incompatible with PeftModelForSeq2SeqLM's forward injection.
-Full fine-tuning is feasible at ~224M params.
 """
 
 import argparse
@@ -29,29 +24,40 @@ from transformers import (
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from sahabose_kfac import SahaboseKFAC
 
-
 # ==============================================================================
 # ARGS
 # ==============================================================================
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Fine-tune BLIP on Flickr30k (full fine-tune)")
+    p = argparse.ArgumentParser(
+        description="Fine-tune BLIP on Flickr30k (full fine-tune)"
+    )
 
     # Run
-    p.add_argument("--optimizers", nargs="+", default=["sgd"],
-                   choices=["adamw", "sgd", "sahabose", "kfac", "shampoo"],
-                   help="One or more optimizers to benchmark")
+    p.add_argument(
+        "--optimizers",
+        nargs="+",
+        default=["sgd"],
+        choices=["adamw", "sgd", "sahabose", "kfac", "shampoo"],
+        help="One or more optimizers to benchmark",
+    )
     p.add_argument("--output-dir", default="./image_captioning_results")
     p.add_argument("--seed", type=int, default=1)
 
     # Model / dataset
-    p.add_argument("--model-checkpoint", default="Salesforce/blip-image-captioning-base")
+    p.add_argument(
+        "--model-checkpoint", default="Salesforce/blip-image-captioning-base"
+    )
     p.add_argument("--dataset-name", default="AnyModal/flickr30k")
     p.add_argument("--caption-field", default="original_alt_text")
     p.add_argument("--captions-per-image", type=int, default=5)
-    p.add_argument("--max-train-samples", type=int, default=None,
-                   help="Cap on training images (None = use all)")
+    p.add_argument(
+        "--max-train-samples",
+        type=int,
+        default=None,
+        help="Cap on training images (None = use all)",
+    )
     p.add_argument("--max-val-samples", type=int, default=500)
     p.add_argument("--max-caption-length", type=int, default=64)
 
@@ -63,12 +69,19 @@ def parse_args():
     p.add_argument("--mixed-precision", choices=["no", "fp16", "bf16"], default="bf16")
     p.add_argument("--log-interval", type=int, default=1)
     p.add_argument("--num-workers", type=int, default=min(4, os.cpu_count() or 1))
-    p.add_argument("--no-pin-memory", action="store_true",
-                   help="Disable DataLoader pin_memory (useful on CPU or MPS)")
+    p.add_argument(
+        "--no-pin-memory",
+        action="store_true",
+        help="Disable DataLoader pin_memory (useful on CPU or MPS)",
+    )
 
     # Generation / BLEU eval
-    p.add_argument("--eval-gen-samples", type=int, default=200,
-                   help="Number of val images to decode for BLEU scoring")
+    p.add_argument(
+        "--eval-gen-samples",
+        type=int,
+        default=200,
+        help="Number of val images to decode for BLEU scoring",
+    )
     p.add_argument("--max-new-tokens", type=int, default=30)
     p.add_argument("--num-beams", type=int, default=3)
 
@@ -80,8 +93,11 @@ def parse_args():
     p.add_argument("--sgd-lr", type=float, default=2e-5)
     p.add_argument("--sgd-momentum", type=float, default=0.9)
     p.add_argument("--sgd-weight-decay", type=float, default=0.01)
-    p.add_argument("--no-sgd-nesterov", action="store_true",
-                   help="Disable Nesterov momentum for SGD")
+    p.add_argument(
+        "--no-sgd-nesterov",
+        action="store_true",
+        help="Disable Nesterov momentum for SGD",
+    )
 
     # SAHABOSE-KFAC
     p.add_argument("--sahabose-lr", type=float, default=5e-6)
@@ -91,8 +107,11 @@ def parse_args():
     p.add_argument("--sahabose-weight-decay", type=float, default=0.01)
     p.add_argument("--sahabose-warmup-steps", type=int, default=500)
     p.add_argument("--sahabose-max-full-factor-dim", type=int, default=1024)
-    p.add_argument("--sahabose-enable-bose", action="store_true",
-                   help="Enable Bose curvature condensation (off by default for ablation)")
+    p.add_argument(
+        "--sahabose-enable-bose",
+        action="store_true",
+        help="Enable Bose curvature condensation (off by default for ablation)",
+    )
     p.add_argument("--sahabose-lp-tail", type=float, default=10.0)
     p.add_argument("--sahabose-mass-target", type=float, default=0.7)
 
@@ -161,7 +180,7 @@ class Flickr30kCaptionDataset(Dataset):
         self.pairs: list[tuple] = []
         for item in hf_dataset:
             img = item["image"].convert("RGB")
-            for cap in item[args.caption_field][:args.captions_per_image]:
+            for cap in item[args.caption_field][: args.captions_per_image]:
                 self.pairs.append((img, cap))
 
     def __len__(self):
@@ -196,7 +215,7 @@ class Flickr30kEvalData:
         self.references: list[list[str]] = []
         for item in hf_dataset:
             self.images.append(item["image"].convert("RGB"))
-            self.references.append(item[args.caption_field][:args.captions_per_image])
+            self.references.append(item[args.caption_field][: args.captions_per_image])
 
 
 def collate_fn(batch: list[dict]) -> dict:
@@ -209,7 +228,9 @@ def collate_fn(batch: list[dict]) -> dict:
 
 
 @torch.no_grad()
-def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp, amp_dtype, args) -> dict:
+def compute_bleu(
+    model, processor, eval_data: Flickr30kEvalData, device, use_amp, amp_dtype, args
+) -> dict:
     try:
         import sacrebleu
     except ImportError:
@@ -221,7 +242,9 @@ def compute_bleu(model, processor, eval_data: Flickr30kEvalData, device, use_amp
     hypotheses: list[str] = []
 
     for img_idx in range(n):
-        enc = processor(images=eval_data.images[img_idx], return_tensors="pt").to(device)
+        enc = processor(images=eval_data.images[img_idx], return_tensors="pt").to(
+            device
+        )
         with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
             out_ids = model.generate(
                 pixel_values=enc["pixel_values"],
@@ -272,7 +295,7 @@ class CaptionCallback(TrainerCallback):
 
     def on_step_end(self, args, state, control, **kwargs):
         if torch.cuda.is_available():
-            mem = torch.cuda.max_memory_allocated() / (1024 ** 2)
+            mem = torch.cuda.max_memory_allocated() / (1024**2)
             if mem > self.peak_memory:
                 self.peak_memory = mem
         return control
@@ -280,8 +303,13 @@ class CaptionCallback(TrainerCallback):
     def on_epoch_end(self, args, state, control, **kwargs):
         print(f"\n  Computing BLEU on {self.args.eval_gen_samples} val images...")
         scores = compute_bleu(
-            self.model, self.processor, self.eval_data,
-            self.device, self.use_amp, self.amp_dtype, self.args,
+            self.model,
+            self.processor,
+            self.eval_data,
+            self.device,
+            self.use_amp,
+            self.amp_dtype,
+            self.args,
         )
         self.bleu_scores.append(scores)
         print(
@@ -400,6 +428,7 @@ def get_optimizer(opt_name: str, model, args):
         )
     if opt_name == "shampoo":
         from optims.shampoo import Shampoo
+
         return Shampoo(
             trainable,
             lr=args.shampoo_lr,
@@ -427,7 +456,9 @@ def run_training_for_optimizer(
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
 
-    amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(args.mixed_precision)
+    amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(
+        args.mixed_precision
+    )
     use_amp = amp_dtype is not None and device.type == "cuda"
     bf16 = args.mixed_precision == "bf16" and device.type == "cuda"
     fp16 = args.mixed_precision == "fp16" and device.type == "cuda"
@@ -449,8 +480,13 @@ def run_training_for_optimizer(
     }
 
     warmup_steps_count = (
-        0 if is_second_order
-        else int(0.06 * (len(train_dataset) // (args.batch_size * args.grad_accum)) * args.epochs)
+        0
+        if is_second_order
+        else int(
+            0.06
+            * (len(train_dataset) // (args.batch_size * args.grad_accum))
+            * args.epochs
+        )
     )
 
     out_dir = os.path.join(args.output_dir, opt_name)
@@ -484,7 +520,9 @@ def run_training_for_optimizer(
     )
 
     opt = get_optimizer(opt_name, model, args)
-    caption_cb = CaptionCallback(model, processor, eval_data, device, use_amp, amp_dtype, args)
+    caption_cb = CaptionCallback(
+        model, processor, eval_data, device, use_amp, amp_dtype, args
+    )
     adapter_cb = AdapterCheckpointCallback(model, out_dir)
 
     trainer = Trainer(
@@ -563,7 +601,9 @@ def main():
         model = build_model(device, bf16, args)
         print(f"Total parameters: {sum(p.numel() for p in model.parameters()):,}")
 
-        res = run_training_for_optimizer(opt_name, model, processor, train_dataset, eval_data, device, args)
+        res = run_training_for_optimizer(
+            opt_name, model, processor, train_dataset, eval_data, device, args
+        )
         results[opt_name] = res
 
         del model

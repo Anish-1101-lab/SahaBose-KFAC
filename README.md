@@ -1,10 +1,10 @@
-# SahaBose-KFAC: Making KFAC Stable via Spectral Annealing and Curvature Condensation 
+# SahaBose-KFAC
 
-[![arXiv](https://img.shields.io/badge/arXiv-XXXX.XXXXX-b31b1b.svg)](https://arxiv.org/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**Spectral Stabilization and Curvature Condensation for Kronecker-Factored Approximate Curvature**
+** Code repository for the paper: SahaBose-KFAC: Making KFAC Stable via Spectral Annealing and Curvature Condensation.
+
 
 > *SahaBose-KFAC decouples stability from efficiency in second-order optimization: Saha controls spectral brittleness while Bose reduces curvature overhead and limits tail-noise amplification.*
 
@@ -33,7 +33,7 @@ Kronecker-Factored Approximate Curvature (KFAC) is a principled approximation to
 
 Specifically, **(i) Saha spectral annealing** replaces uniform damping with temperature-annealed, mode-wise damping in the Kronecker eigenbasis, selectively suppressing high-curvature and poorly estimated directions during early, unstable phases of training and relaxing this control as curvature estimates stabilize. **(ii) Bose curvature condensation** ranks eigenmodes by stabilized Fisher contribution and concentrates computation onto the smallest adaptive eigensubspace capturing most of the useful curvature signal, while routing the residual spectral tail through a lightweight fallback with bounded inverse gain.
 
-Together, these operators decouple stability from efficiency: Saha controls spectral brittleness, while Bose reduces overhead and limits tail-noise amplification. We evaluate SahaBose-KFAC across benchmarks spanning LLMs (SQuAD, SNLI, and text classification), VLMs (Flickr30k Captioning, VQA, and Flickr30k retrieval), and VLAs (RTX, SayCan, and Habitat Rearrangement). Across these diverse settings, SahaBose-KFAC consistently outperforms a representative set of strong baselines — SGD, AdamW, Shampoo, and KFAC — delivering lower divergence, a broader stable hyperparameter region, and stronger downstream performance, making KFAC substantially more reliable and practical for large-scale deep learning.
+Together, these operators decouple stability from efficiency: Saha controls spectral brittleness, while Bose reduces overhead and limits tail-noise amplification. We evaluate SahaBose-KFAC across benchmarks spanning LLMs (SQuAD, SNLI, and text classification), VLMs (Flickr30k Captioning, VQA, and Flickr30k retrieval). Across these diverse settings, SahaBose-KFAC consistently outperforms a representative set of strong baselines — SGD, AdamW, Shampoo, and KFAC — delivering lower divergence, a broader stable hyperparameter region, and stronger downstream performance, making KFAC substantially more reliable and practical for large-scale deep learning.
 
 ---
 
@@ -123,13 +123,6 @@ source .venv/bin/activate        # Linux / macOS
 # .venv\Scripts\Activate.ps1    # Windows PowerShell
 
 pip install -r requirements.txt
-```
-
-Optional extras:
-
-```bash
-pip install sacrebleu       # BLEU scoring for captioning
-pip install qwen-vl-utils   # Qwen2-VL utilities
 ```
 
 ### Key dependencies
@@ -275,24 +268,6 @@ For research-grade reruns, record:
 | Hardware | GPU model and count |
 
 A reproducible run should also preserve: the generated metrics JSON, any produced plots, and checkpoints saved by the script. The current scripts are not normalized behind a single configuration system, so exact reproduction still depends on preserving script-local settings.
-
----
-
-## Citation
-
-If you use SahaBose-KFAC in academic work, please cite the paper and include the repository commit used for your experiments.
-
-```bibtex
-@misc{sahabosekfac2025,
-  title     = {SahaBose-KFAC: Spectral Stabilization and Curvature Condensation for Kronecker-Factored Approximate Curvature},
-  author    = {<Author(s)>},
-  year      = {2025},
-  eprint    = {XXXX.XXXXX},
-  archivePrefix = {arXiv},
-  primaryClass  = {cs.LG},
-  url       = {https://arxiv.org/abs/XXXX.XXXXX},
-}
-```
 
 ---
 

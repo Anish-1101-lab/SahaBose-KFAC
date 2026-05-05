@@ -7,7 +7,7 @@ This guide gets you from zero to a running experiment or optimizer integration i
 ## 1. Install
 
 ```bash
-git clone https://github.com/Rishik00/SAHABOSE-KFAC.git
+git clone https://github.com/<RepoThing>/SAHABOSE-KFAC.git
 cd SAHABOSE-KFAC
 
 python -m venv .venv
@@ -17,13 +17,6 @@ source .venv/bin/activate        # Linux / macOS
 pip install -r requirements.txt
 ```
 
-Optional extras:
-
-```bash
-pip install sacrebleu       # needed for captioning BLEU scores
-pip install qwen-vl-utils   # needed for Qwen2-VL experiments
-```
-
 ---
 
 ## 2. Use the Optimizer
@@ -31,9 +24,6 @@ pip install qwen-vl-utils   # needed for Qwen2-VL experiments
 The optimizer is exported directly from the package initializer at `src/sahabose_kfac/__init__.py`:
 
 ```python
-import sys
-sys.path.insert(0, "path/to/SAHABOSE-KFAC/src")
-
 from sahabose_kfac import SahaboseKFAC
 
 optimizer = SahaboseKFAC(model, lr=1e-3, update_freq=10)
@@ -104,44 +94,4 @@ python src/anish/squad.py
 ```
 
 ---
-
-## 4. Run the Test Suite
-
-```bash
-# Full optimizer test suite
-pytest src/sahabose_kfac/tests -v
-
-# A single test file
-pytest src/sahabose_kfac/tests/test_sahabose_kfac.py -v
-```
-
----
-
-## 5. Layer Coverage Audit
-
-To check which layers of a model will be preconditioned by SahaBose-KFAC versus falling back to a first-order update:
-
-```python
-import sys
-sys.path.insert(0, "path/to/SAHABOSE-KFAC/src")
-
-from sahabose_kfac import audit_sahabose_coverage
-
-audit_sahabose_coverage(model)
-```
-
----
-
-## Troubleshooting
-
-**OOM on large models**: reduce `max_full_factor_dim` to shrink the set of layers that maintain full Kronecker factors.
-
-**Divergence early in training**: increase `damping` or lower `alpha_t` (flatter early spectrum). The Saha annealing schedule should handle this automatically, but very aggressive learning rates may still require a warmer damping.
-
-**Factor refresh is slow**: increase `update_freq`. Factor refreshes dominate wall-clock overhead; updating every 20–50 steps instead of every step is usually lossless in final accuracy.
-
-**Import error on `sahabose_kfac`**: make sure `path/to/SAHABOSE-KFAC/src` is on `PYTHONPATH` or inserted into `sys.path`.
-
----
-
 For full documentation, see [README.md](README.md).
