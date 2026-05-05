@@ -23,6 +23,8 @@ def get_lambdas(step: int, alpha_min: float = 0.3, alpha_max: float = 1.0, warmu
 
 
 def saha_operator(eigen_values: torch.Tensor, lambda_reg: float, epsilon: float = 1e-6):
+    # lambda_reg is the annealed alpha from SahaScheduler; values < 1 compress the
+    # spectrum during warmup so early-step curvature estimates are not over-trusted.
     return (eigen_values + epsilon).pow(lambda_reg)
 
 
@@ -36,9 +38,11 @@ def bose_operator(
     sorted_eigenvals, indices = torch.sort(eigen_values, descending=True)
 
     total_mass = sorted_eigenvals.sum()
+    # Normalize so k_star is a fraction-of-energy threshold, not an absolute scale.
     pi = sorted_eigenvals / (total_mass + epsilon)
     cumulative_mass = torch.cumsum(pi, dim=0)
 
+    # k_star: smallest head that captures mass_target fraction of total spectral energy.
     target_mask = cumulative_mass >= mass_target
     if target_mask.any():
         k_star = (target_mask.nonzero(as_tuple=True)[0][0]).item() + 1
@@ -49,6 +53,7 @@ def bose_operator(
     head_weights = 1.0 / (head_eigenvalues + lambda_t)
 
     tail_len = len(sorted_eigenvals) - k_star
+    # lp_tail >> damping so tail components are suppressed rather than amplified by inversion.
     tail_weights = torch.full((tail_len,), 1.0 / lambda_tail, device=eigen_values.device)
 
     weights_sorted = torch.cat([head_weights, tail_weights])

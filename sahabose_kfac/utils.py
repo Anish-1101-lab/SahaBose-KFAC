@@ -34,6 +34,7 @@ def _preview_names(names: list[str], limit: int = 8) -> list[str]:
     return names[:limit]
 
 def _supported_param_ids(model: nn.Module, *, include_mha: bool) -> set[int]:
+    # Track by id so weight-tied parameters shared across modules are not double-counted.
     supported = set()
     for module in model.modules():
         if isinstance(module, (nn.Linear, nn.Conv2d, nn.LayerNorm, nn.Embedding)):

@@ -12,6 +12,8 @@ import torch.nn.functional as F
 
 
 def _is_positional_embedding_module(layer: nn.Module) -> bool:
+    # CLIP-style patch embedders attach these as bare nn.Parameter on the parent module,
+    # not as a named sub-module, so isinstance checks can't identify them.
     class_embedding = getattr(layer, "class_embedding", None)
     position_embedding = getattr(layer, "position_embedding", None)
     return isinstance(class_embedding, nn.Parameter) and isinstance(position_embedding, nn.Parameter)
@@ -102,6 +104,7 @@ class KFAC:
 
             x_hat_1d = x_hat.reshape(-1, 1)
             ones = torch.ones_like(x_hat_1d)
+            # [x_hat | 1] augmentation lets K-FAC treat weight and bias as one joint linear layer.
             a = torch.cat([x_hat_1d, ones], dim=1)
 
             return a, g_flat
@@ -115,6 +118,8 @@ class KFAC:
 
             counts = torch.bincount(idx_flat, minlength=layer.num_embeddings).to(g_flat.dtype)
             total = counts.sum().clamp(min=1.0)
+            # Embedding inputs are one-hot, so the true input covariance is a
+            # frequency-weighted identity; normalized token counts are an exact diagonal A factor.
             freq = counts / total
             return freq, g_flat
 
