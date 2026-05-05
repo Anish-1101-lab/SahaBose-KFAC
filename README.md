@@ -1,4 +1,4 @@
-# SahaBose-KFAC
+# SahaBose-KFAC: Making KFAC Stable via Spectral Annealing and Curvature Condensation 
 
 [![arXiv](https://img.shields.io/badge/arXiv-XXXX.XXXXX-b31b1b.svg)](https://arxiv.org/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
@@ -8,7 +8,7 @@
 
 > *SahaBose-KFAC decouples stability from efficiency in second-order optimization: Saha controls spectral brittleness while Bose reduces curvature overhead and limits tail-noise amplification.*
 
-[Paper](#citation) | [Quick Start](QUICKSTART.md) | [Optimizer](src/saber-optim/)
+[Paper](#citation) | [Quick Start](QUICKSTART.md) | [Website](https://pragyaai.github.io/sahabosekfac/)
 
 ---
 
