@@ -227,8 +227,12 @@ def main():
     dataset_eval = load_dataset("snli", split="validation")
     
     # Filter out -1 labels (no consensus)
-    dataset_train = dataset_train.filter(lambda x: x["label"] != -1).select(range(args.dataset_size))
-    dataset_eval = dataset_eval.filter(lambda x: x["label"] != -1).select(range(args.eval_size))
+    dataset_train = dataset_train.filter(lambda x: x["label"] != -1)
+    dataset_eval = dataset_eval.filter(lambda x: x["label"] != -1)
+    if args.dataset_size is not None and args.dataset_size > 0:
+        dataset_train = dataset_train.select(range(min(args.dataset_size, len(dataset_train))))
+    if args.eval_size is not None and args.eval_size > 0:
+        dataset_eval = dataset_eval.select(range(min(args.eval_size, len(dataset_eval))))
 
     print("Tokenizing SNLI...")
     map_kwargs = dict(batched=True, desc="Tokenizing")

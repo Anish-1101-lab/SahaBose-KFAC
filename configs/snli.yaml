@@ -10,7 +10,6 @@
 #   python scripts/snli.py --config configs/snli.yaml
 # =============================================================
 
-
 # -------------------------------------------------------------
 # General / run settings
 # -------------------------------------------------------------
@@ -19,10 +18,10 @@
 model_name: "google/gemma-2-9b"
 
 # Number of training samples (after filtering out label=-1 rows)
-dataset_size: 500
+dataset_size: null
 
 # Number of evaluation samples (after filtering out label=-1 rows)
-eval_size: 100
+eval_size: null
 
 # Max token length; sequences longer than this are truncated
 max_length: 128
@@ -31,7 +30,7 @@ max_length: 128
 epochs: 1
 
 # Per-device batch size for both train and eval
-batch_size: 1
+batch_size: 32
 
 # Shared learning rate used by AdamW and SGD;
 # their own fixed learning rates baked into get_optimizer().
@@ -42,7 +41,6 @@ output_dir: "./snli_lora_eval"
 
 # Random seed for reproducibility
 seed: 42
-
 
 # -------------------------------------------------------------
 # Optimizers to benchmark
@@ -55,7 +53,6 @@ optimizers:
   - "sahabose"
   - "shampoo"
 
-
 # -------------------------------------------------------------
 # Weights & Biases logging (optional)
 # -------------------------------------------------------------
@@ -65,7 +62,6 @@ use_wandb: false
 
 # W&B project name (only used when use_wandb is true)
 wandb_project: "anonymous-snli"
-
 
 # -------------------------------------------------------------
 # LoRA (Low-Rank Adaptation) — applied to q_proj and v_proj
@@ -83,7 +79,6 @@ lora_alpha: 16
 
 # Dropout on the LoRA adapter outputs (regularisation)
 lora_dropout: 0.05
-
 
 # -------------------------------------------------------------
 # Per-optimizer hyperparameters
@@ -121,7 +116,6 @@ shampoo:
   momentum: 0.9
   update_freq: 50
   max_full_factor_dim: 1024
-
 
 # -------------------------------------------------------------
 # Miscellaneous

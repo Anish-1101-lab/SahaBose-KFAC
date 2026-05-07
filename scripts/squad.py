@@ -252,10 +252,10 @@ def main():
     dataset_train = load_dataset("squad", split="train")
     dataset_eval = load_dataset("squad", split="validation")
     
-    if args.dataset_size > 0:
+    if args.dataset_size is not None and args.dataset_size > 0:
         print(f"Selecting first {args.dataset_size} training samples...")
         dataset_train = dataset_train.select(range(min(args.dataset_size, len(dataset_train))))
-    if args.eval_size > 0:
+    if args.eval_size is not None and args.eval_size > 0:
         print(f"Selecting first {args.eval_size} evaluation samples...")
         dataset_eval = dataset_eval.select(range(min(args.eval_size, len(dataset_eval))))
 

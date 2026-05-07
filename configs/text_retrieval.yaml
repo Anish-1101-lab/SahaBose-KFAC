@@ -11,7 +11,6 @@
 #   python scripts/text_retrieval.py --config configs/text_retrieval.yaml
 # =============================================================
 
-
 # -------------------------------------------------------------
 # Run / General
 # -------------------------------------------------------------
@@ -30,6 +29,11 @@ output_dir: "./text_retrieval_siglip_eval"
 # Random seed for reproducibility
 seed: 1
 
+# -------------------------------------------------------------
+# Weights & Biases logging (optional)
+# -------------------------------------------------------------
+use_wandb: false
+wandb_project: "anonymous-text-retrieval"
 
 # -------------------------------------------------------------
 # Model / Dataset
@@ -52,8 +56,7 @@ captions_per_image: 5
 max_train_samples: null
 
 # Number of validation images for recall evaluation
-max_val_samples: 200
-
+max_val_samples: null
 
 # -------------------------------------------------------------
 # Training loop
@@ -76,13 +79,11 @@ mixed_precision: "bf16"
 # Trainer logging interval in steps
 log_interval: 2
 
-
 # -------------------------------------------------------------
 # Optimizer hyperparameters — AdamW
 # -------------------------------------------------------------
 adamw_lr: 3.0e-5
 adamw_weight_decay: 0.01
-
 
 # -------------------------------------------------------------
 # Optimizer hyperparameters — SGD with Nesterov momentum
@@ -93,7 +94,6 @@ sgd_weight_decay: 0.01
 
 # Enable Nesterov look-ahead momentum (generally improves convergence)
 sgd_nesterov: true
-
 
 # -------------------------------------------------------------
 # Optimizer hyperparameters — SAHABOSE-KFAC
@@ -122,7 +122,6 @@ sahabose_lp_tail: 10.0
 # Fraction of spectral mass treated as "head" eigendirections
 sahabose_mass_target: 0.7
 
-
 # -------------------------------------------------------------
 # Optimizer hyperparameters — Vanilla KFAC
 # Standard K-FAC without Saha annealing or Bose condensation.
@@ -135,7 +134,6 @@ kfac_weight_decay: 0.01
 kfac_warmup_steps: 500
 kfac_max_full_factor_dim: 1024
 
-
 # -------------------------------------------------------------
 # Optimizer hyperparameters — Shampoo
 # -------------------------------------------------------------
@@ -145,7 +143,6 @@ shampoo_weight_decay: 0.01
 shampoo_update_freq: 50
 shampoo_epsilon: 1.0e-4
 shampoo_max_full_factor_dim: 1024
-
 
 # -------------------------------------------------------------
 # Eigenvalue-corrected K-FAC: rescales each Kronecker factor's

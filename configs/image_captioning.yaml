@@ -30,6 +30,12 @@ output_dir: "./image_captioning_results"
 seed: 1
 
 # -------------------------------------------------------------
+# Weights & Biases logging (optional)
+# -------------------------------------------------------------
+use_wandb: false
+wandb_project: "anonymous-image-captioning"
+
+# -------------------------------------------------------------
 # Model / Dataset
 # -------------------------------------------------------------
 
@@ -51,7 +57,7 @@ captions_per_image: 5
 max_train_samples: null
 
 # Number of validation images to load for BLEU evaluation
-max_val_samples: 500
+max_val_samples: null
 
 # Maximum caption token length; longer captions are truncated,
 # shorter ones are padded to this length
@@ -96,7 +102,7 @@ no_pin_memory: false
 
 # Number of validation images decoded and scored for BLEU
 # (subset of max_val_samples, for speed)
-eval_gen_samples: 200
+eval_gen_samples: null
 
 # Maximum new tokens to generate per caption during beam search
 max_new_tokens: 30

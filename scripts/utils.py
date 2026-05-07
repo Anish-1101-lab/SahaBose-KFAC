@@ -21,6 +21,19 @@ import matplotlib.pyplot as plt
 import yaml
 
 
+def _normalize_config_value(value):
+    """Convert YAML-style optional sentinels to Python None recursively."""
+    if isinstance(value, str) and value.strip().lower() in {"none", "null"}:
+        return None
+    if isinstance(value, dict):
+        return {key: _normalize_config_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_config_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_normalize_config_value(item) for item in value)
+    return value
+
+
 def load_config(path: str) -> types.SimpleNamespace:
     """Load a YAML config file and return a SimpleNamespace for dot-style access.
 
@@ -35,6 +48,7 @@ def load_config(path: str) -> types.SimpleNamespace:
         data = yaml.safe_load(fh)
     if data is None:
         data = {}
+    data = _normalize_config_value(data)
     return types.SimpleNamespace(**data)
 
 

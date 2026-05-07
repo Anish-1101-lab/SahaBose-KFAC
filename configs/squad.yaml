@@ -10,7 +10,6 @@
 #   python scripts/squad.py --config configs/squad.yaml
 # =============================================================
 
-
 # -------------------------------------------------------------
 # General / run settings
 # -------------------------------------------------------------
@@ -19,10 +18,10 @@
 model_name: "google/gemma-2-9b"
 
 # Number of training samples (0 = full training set, ~87 000)
-dataset_size: 20000
+dataset_size: null
 
 # Number of evaluation samples (0 = full validation set, ~10 000)
-eval_size: 3000
+eval_size: null
 
 # Max token length; sequences are truncated to this length.
 # Context is already pre-truncated to 200 chars in format_squad_for_clm.
@@ -32,7 +31,7 @@ max_length: 128
 epochs: 1
 
 # Per-device batch size for both train and eval
-batch_size: 4
+batch_size: 16
 
 # Shared learning rate for AdamW/SGD.
 # Kept conservatively low for Gemma-2-9B to avoid instability.
@@ -51,7 +50,6 @@ output_dir: "./squad_lora_eval"
 # Random seed
 seed: 42
 
-
 # -------------------------------------------------------------
 # Weights & Biases logging (optional)
 # -------------------------------------------------------------
@@ -61,7 +59,6 @@ use_wandb: false
 
 # W&B project name (only used when use_wandb is true)
 wandb_project: "anonymous-squad"
-
 
 # -------------------------------------------------------------
 # Optimizers to benchmark
@@ -73,7 +70,6 @@ optimizers:
   - "KFAC"
   - "SAHABOSE-KFAC"
   - "Shampoo"
-
 
 # -------------------------------------------------------------
 # Per-optimizer hyperparameters
@@ -105,7 +101,6 @@ shampoo:
   momentum: 0.9
   update_freq: 50
   max_full_factor_dim: 1024
-
 
 # -------------------------------------------------------------
 # LoRA (Low-Rank Adaptation) — applied to q_proj and v_proj
