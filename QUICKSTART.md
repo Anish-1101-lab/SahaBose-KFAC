@@ -102,9 +102,6 @@ python scripts/squad.py --config configs/squad.yaml
 ### Flickr30k Image Captioning
 
 ```bash
-# BLIP
-python scripts/image_captioning_blip.py --config configs/image_captioning_blip.yaml
-
 # Qwen2-VL
 python scripts/image_captioning.py --config configs/image_captioning.yaml
 ```

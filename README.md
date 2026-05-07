@@ -219,9 +219,6 @@ python scripts/squad.py --config configs/squad.yaml
 # Image captioning
 python scripts/image_captioning.py --config configs/image_captioning.yaml
 
-# BLIP captioning variant
-python scripts/image_captioning.py --config configs/image_captioning_blip.yaml
-
 # Text retrieval
 python scripts/text_retrieval.py --config configs/text_retrieval.yaml
 
@@ -243,7 +240,7 @@ See [QUICKSTART.md](QUICKSTART.md) for a detailed walkthrough including key hype
 
 | Task | Model | Dataset | Script | Config |
 |------|-------|---------|--------|--------|
-| Image captioning | BLIP | Flickr30k | `scripts/image_captioning.py` | `configs/image_captioning.yaml` / `configs/image_captioning_blip.yaml` |
+| Image captioning | BLIP | Flickr30k | `scripts/image_captioning.py` | `configs/image_captioning.yaml` |
 | Image-text retrieval | SigLIP | Flickr30k | `scripts/text_retrieval.py` | `configs/text_retrieval.yaml` |
 | Text classification | Gemma-2-9b + LoRA | AG News | `scripts/ag_news.py` | `configs/ag_news.yaml` |
 | Natural language inference | Gemma-2-9b + LoRA | SNLI | `scripts/snli.py` | `configs/snli.yaml` |

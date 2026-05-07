@@ -23,8 +23,9 @@ from transformers import (
 
 # --- local ---
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from sahabose_kfac import SahaboseKFAC
 from utils import load_config
+
+from sahabose_kfac import SahaboseKFAC
 
 # ==============================================================================
 # ARGS
@@ -39,7 +40,9 @@ def parse_args():
         description="Fine-tune BLIP on Flickr30k (full fine-tune)"
     )
     p.add_argument(
-        "--config", required=True, metavar="PATH",
+        "--config",
+        required=True,
+        metavar="PATH",
         help="Path to YAML config file (e.g. configs/image_captioning.yaml)",
     )
     return load_config(p.parse_args().config)
@@ -148,7 +151,11 @@ def compute_bleu(
         return {"bleu1": 0.0, "bleu2": 0.0, "bleu3": 0.0, "bleu4": 0.0}
 
     model.eval()
-    n = min(args.eval_gen_samples, len(eval_data.images))
+    n = (
+        len(eval_data.images)
+        if args.eval_gen_samples is None
+        else min(args.eval_gen_samples, len(eval_data.images))
+    )
     hypotheses: list[str] = []
 
     for img_idx in range(n):
