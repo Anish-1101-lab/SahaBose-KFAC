@@ -15,7 +15,7 @@
 
 > *SahaBose-KFAC decouples stability from efficiency in second-order optimization: Saha controls spectral brittleness while Bose reduces curvature overhead and limits tail-noise amplification.*
 
-[Quick Start](QUICKSTART.md) | [Project Page](https://pragyaai.github.io/sahabosekfac/)
+<!--[Quick Start](QUICKSTART.md) | [Project Page](https://pragyaai.github.io/sahabosekfac/)-->
 
 ---
 
