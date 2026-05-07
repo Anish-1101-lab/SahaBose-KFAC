@@ -34,7 +34,9 @@
 ---
 
 ## Abstract
+
 Kronecker-Factored Approximate Curvature (KFAC) is a principled approximation to natural-gradient descent, but its use in modern deep networks is limited by two barriers: brittle stability from scalar global damping and high curvature-management cost from maintaining and inverting full-rank Kronecker factors. We introduce SahaBose-KFAC, a spectral KFAC extension that modifies only the factor-inversion step. It combines two complementary operators: (i) Saha spectral annealing replaces uniform damping with temperature-annealed, mode-wise spectral control in the Kronecker eigenbasis, suppressing unreliable directions early in training and relaxing this control as curvature estimates stabilize; and (ii) Bose curvature condensation ranks eigenmodes by stabilized Fisher contribution, concentrates computation on the smallest reliable head subspace, and routes the residual tail through a lightweight capped inverse. Together, Saha and Bose decouple stability from efficiency: Saha controls early spectral brittleness, while Bose limits persistent tail-noise amplification and reduces full-rank curvature effort. We evaluate SahaBose-KFAC on LLM benchmarks (SQuAD, SNLI, text classification) and VLM benchmarks (Flickr30k Captioning, VQA, Flickr30k retrieval), comparing against SGD, AdamW, Sophia, Shampoo, KFAC, E-KFAC, inverse-free KFAC, and low-rank KFAC/SKFAC. Across tasks, SahaBose-KFAC reduces divergence, broadens the stable hyperparameter region, and matches or improves downstream performance in most settings, making KFAC a more reliable optimization primitive for large-scale deep learning.
+
 ---
 
 
