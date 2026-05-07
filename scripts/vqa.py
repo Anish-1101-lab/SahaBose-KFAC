@@ -1,7 +1,7 @@
 """
 VQAv2 fine-tuning: PaliGemma + LoRA, optimizer comparison.
 
-Compares SAHABOSE-KFAC, Vanilla KFAC, EKFAC, Shampoo, and AdamW tracking:
+Compares SAHABOSE-KFAC, Vanilla KFAC, Shampoo, and AdamW tracking:
 - Clock time
 - Peak VRAM (CUDA only)
 - CLM cross-entropy loss on answer tokens (eval proxy, not VQA accuracy)
@@ -48,7 +48,7 @@ from utils import load_config, plot_two_panel_metrics
 # To change values, edit configs/vqa.yaml - not this block.
 # ==============================================================================
 
-OPTIMIZERS_TO_RUN = ["adamw", "sahabose", "kfac", "ekfac", "shampoo"]
+OPTIMIZERS_TO_RUN = ["adamw", "sahabose", "kfac", "shampoo"]
 
 MODEL_NAME = "google/paligemma-3b-mix-224"
 TRAIN_REPO = "Multimodal-Fatima/VQAv2_train"
@@ -98,13 +98,6 @@ KFAC_WEIGHT_DECAY = 0.01
 KFAC_WARMUP_STEPS = 200
 KFAC_MAX_FULL_FACTOR_DIM = 2048
 
-EKFAC_LR = 1e-4
-EKFAC_MOMENTUM = 0.9
-EKFAC_WEIGHT_DECAY = 0.01
-EKFAC_UPDATE_FREQ = 10
-EKFAC_EPSILON = 1e-4
-EKFAC_MAX_FULL_FACTOR_DIM = 2048
-
 SHAMPOO_LR = 1e-4
 SHAMPOO_MOMENTUM = 0.9
 SHAMPOO_WEIGHT_DECAY = 0.01
@@ -119,7 +112,6 @@ OPTIMIZER_COLORS = {
     "adamw": "#3498DB",
     "kfac": "#F39C12",
     "sahabose": "#2ECC71",
-    "ekfac": "#16A085",
     "shampoo": "#8E44AD",
 }
 
@@ -295,20 +287,6 @@ def build_optimizer(model, opt_name: str):
         )
         return opt, {"lr": KFAC_LR, "damping": KFAC_DAMPING, "enable_bose": False}, coverage_summary
 
-    if opt_name == "ekfac":
-        from optims import EKFAC
-        opt = EKFAC(
-            model,
-            lr=EKFAC_LR,
-            momentum=EKFAC_MOMENTUM,
-            weight_decay=EKFAC_WEIGHT_DECAY,
-            update_freq=EKFAC_UPDATE_FREQ,
-            epsilon=EKFAC_EPSILON,
-            max_full_factor_dim=EKFAC_MAX_FULL_FACTOR_DIM,
-            trainable_only=True,
-        )
-        return opt, {"lr": EKFAC_LR, "epsilon": EKFAC_EPSILON}, coverage_summary
-
     if opt_name == "shampoo":
         from optims import Shampoo
         opt = Shampoo(
@@ -326,15 +304,15 @@ def build_optimizer(model, opt_name: str):
 
 
 def build_training_args(opt_name: str, output_dir: str) -> TrainingArguments:
-    is_second_order = opt_name in {"sahabose", "kfac", "ekfac", "shampoo"}
+    is_second_order = opt_name in {"sahabose", "kfac", "shampoo"}
     use_bf16 = BF16 and torch.cuda.is_available()
     lr_map = {
         "adamw": ADAMW_LR, "sahabose": SAHABOSE_LR,
-        "kfac": KFAC_LR, "ekfac": EKFAC_LR, "shampoo": SHAMPOO_LR,
+        "kfac": KFAC_LR, "shampoo": SHAMPOO_LR,
     }
     wd_map = {
         "adamw": ADAMW_WEIGHT_DECAY, "sahabose": SAHABOSE_WEIGHT_DECAY,
-        "kfac": KFAC_WEIGHT_DECAY, "ekfac": EKFAC_WEIGHT_DECAY, "shampoo": SHAMPOO_WEIGHT_DECAY,
+        "kfac": KFAC_WEIGHT_DECAY, "shampoo": SHAMPOO_WEIGHT_DECAY,
     }
     params = inspect.signature(TrainingArguments.__init__).parameters
     eval_key = "evaluation_strategy" if "evaluation_strategy" in params else "eval_strategy"
@@ -478,8 +456,6 @@ def main():
     global SAHABOSE_ENABLE_BOSE, SAHABOSE_LP_TAIL, SAHABOSE_MASS_TARGET
     global KFAC_LR, KFAC_DAMPING, KFAC_UPDATE_FREQ, KFAC_MOMENTUM
     global KFAC_WEIGHT_DECAY, KFAC_WARMUP_STEPS, KFAC_MAX_FULL_FACTOR_DIM
-    global EKFAC_LR, EKFAC_MOMENTUM, EKFAC_WEIGHT_DECAY, EKFAC_UPDATE_FREQ
-    global EKFAC_EPSILON, EKFAC_MAX_FULL_FACTOR_DIM
     global SHAMPOO_LR, SHAMPOO_MOMENTUM, SHAMPOO_WEIGHT_DECAY, SHAMPOO_UPDATE_FREQ
     global SHAMPOO_EPSILON, SHAMPOO_MAX_FULL_FACTOR_DIM
 
@@ -527,12 +503,6 @@ def main():
     KFAC_WEIGHT_DECAY        = _cfg.kfac_weight_decay
     KFAC_WARMUP_STEPS        = _cfg.kfac_warmup_steps
     KFAC_MAX_FULL_FACTOR_DIM = _cfg.kfac_max_full_factor_dim
-    EKFAC_LR                 = _cfg.ekfac_lr
-    EKFAC_MOMENTUM           = _cfg.ekfac_momentum
-    EKFAC_WEIGHT_DECAY       = _cfg.ekfac_weight_decay
-    EKFAC_UPDATE_FREQ        = _cfg.ekfac_update_freq
-    EKFAC_EPSILON            = _cfg.ekfac_epsilon
-    EKFAC_MAX_FULL_FACTOR_DIM = _cfg.ekfac_max_full_factor_dim
     SHAMPOO_LR               = _cfg.shampoo_lr
     SHAMPOO_MOMENTUM         = _cfg.shampoo_momentum
     SHAMPOO_WEIGHT_DECAY     = _cfg.shampoo_weight_decay
@@ -581,8 +551,11 @@ def main():
     print("-" * len(header))
 
     def row(label, key, fmt=".4f"):
+        def format_value(value):
+            return f"{value:{fmt}}"
+
         return f"{label:<20}" + "".join(
-            [f" | {results[opt].get(key, 0) or 0:{fmt}<13}" for opt in OPTIMIZERS_TO_RUN]
+            [f" | {format_value(results[opt].get(key, 0) or 0):<13}" for opt in OPTIMIZERS_TO_RUN]
         )
 
     print(row("Time (seconds)", "time", ".2f"))

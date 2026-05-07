@@ -2,7 +2,6 @@
 # SNLI — LoRA fine-tuning optimizer benchmark
 # Script: scripts/snli.py
 #
-# Compares AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, EKFAC, and
 # Shampoo on 3-way natural language inference (entailment /
 # neutral / contradiction) using Gemma-2-9b with LoRA adapters.
 # Tracks clock time, peak memory, train loss, and eval loss.
@@ -35,7 +34,6 @@ epochs: 1
 batch_size: 1
 
 # Shared learning rate used by AdamW and SGD;
-# second-order methods (KFAC / SAHABOSE / EKFAC / Shampoo) use
 # their own fixed learning rates baked into get_optimizer().
 learning_rate: 2.0e-4
 
@@ -49,14 +47,12 @@ seed: 42
 # -------------------------------------------------------------
 # Optimizers to benchmark
 # Each optimizer is run sequentially with a fresh model copy.
-# Choices: adamw | sgd | vanilla | sahabose | ekfac | shampoo
 # -------------------------------------------------------------
 optimizers:
   - "adamw"
   - "sgd"
   - "vanilla"
   - "sahabose"
-  - "ekfac"
   - "shampoo"
 
 
@@ -68,7 +64,7 @@ optimizers:
 use_wandb: false
 
 # W&B project name (only used when use_wandb is true)
-wandb_project: "sahabose-kfac-snli"
+wandb_project: "anonymous-snli"
 
 
 # -------------------------------------------------------------
@@ -119,13 +115,6 @@ sahabose:
   alpha_min: 0.3
   alpha_max: 1.0
   warmup_steps: 500
-  trainable_only: true
-
-ekfac:
-  momentum: 0.9
-  update_freq: 50
-  epsilon: 1.0e-4
-  max_full_factor_dim: 1024
   trainable_only: true
 
 shampoo:

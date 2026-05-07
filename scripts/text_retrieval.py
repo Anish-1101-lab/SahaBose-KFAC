@@ -83,13 +83,6 @@ SHAMPOO_UPDATE_FREQ = 50
 SHAMPOO_EPSILON = 1e-4
 SHAMPOO_MAX_FULL_FACTOR_DIM = 1024
 
-EKFAC_LR = 3e-6
-EKFAC_MOMENTUM = 0.9
-EKFAC_WEIGHT_DECAY = 0.01
-EKFAC_UPDATE_FREQ = 50
-EKFAC_EPSILON = 1e-4
-EKFAC_MAX_FULL_FACTOR_DIM = 1024
-
 # ==============================================================================
 # DIAGNOSTICS
 # ==============================================================================
@@ -219,9 +212,10 @@ def run_recall_eval(model: SiglipModel, processor: SiglipProcessor,
     def encode_texts(texts):
         enc = processor(text=texts, padding="max_length", truncation=True,
                         max_length=max_len, return_tensors="pt")
+        attention_mask = enc["attention_mask"].to(device) if "attention_mask" in enc else None
         out = model.get_text_features(
             input_ids=enc["input_ids"].to(device),
-            attention_mask=enc.get("attention_mask", None) and enc["attention_mask"].to(device),
+            attention_mask=attention_mask,
         )
         return F.normalize(_unwrap_features(out), dim=-1)
 
@@ -394,14 +388,14 @@ class SiglipTrainer(Trainer):
 def build_training_args(opt_name: str, run_dir: str) -> TrainingArguments:
     # All *_LR, EPOCHS, BATCH_SIZE, etc. are module-level constants injected
     # from the YAML config by main() before this function is first called.
-    # Second-order methods (sahabose/kfac/ekfac/shampoo) use a constant LR
+    # Second-order methods (sahabose/kfac/shampoo) use a constant LR
     # schedule — cosine decay would kill curvature benefit on short runs.
     params = inspect.signature(TrainingArguments.__init__).parameters
     eval_key = "evaluation_strategy" if "evaluation_strategy" in params else "eval_strategy"
-    is_second_order = opt_name in {"sahabose", "kfac", "ekfac", "shampoo"}
+    is_second_order = opt_name in {"sahabose", "kfac", "shampoo"}
     bf16 = MIXED_PRECISION == "bf16"
     lr_map = {"adamw": ADAMW_LR, "sgd": SGD_LR, "sahabose": SAHABOSE_LR, "kfac": KFAC_LR,
-              "ekfac": EKFAC_LR, "shampoo": SHAMPOO_LR}
+              "shampoo": SHAMPOO_LR}
     common = dict(
         output_dir=run_dir,
         num_train_epochs=EPOCHS,
@@ -519,8 +513,6 @@ def main():
     global KFAC_WARMUP_STEPS, KFAC_MAX_FULL_FACTOR_DIM
     global SHAMPOO_LR, SHAMPOO_MOMENTUM, SHAMPOO_WEIGHT_DECAY, SHAMPOO_UPDATE_FREQ
     global SHAMPOO_EPSILON, SHAMPOO_MAX_FULL_FACTOR_DIM
-    global EKFAC_LR, EKFAC_MOMENTUM, EKFAC_WEIGHT_DECAY, EKFAC_UPDATE_FREQ
-    global EKFAC_EPSILON, EKFAC_MAX_FULL_FACTOR_DIM
 
     OPTIMIZERS_TO_RUN          = _cfg.optimizers_to_run
     OUTPUT_DIR                 = _cfg.output_dir
@@ -565,12 +557,6 @@ def main():
     SHAMPOO_UPDATE_FREQ        = _cfg.shampoo_update_freq
     SHAMPOO_EPSILON            = _cfg.shampoo_epsilon
     SHAMPOO_MAX_FULL_FACTOR_DIM = _cfg.shampoo_max_full_factor_dim
-    EKFAC_LR                   = _cfg.ekfac_lr
-    EKFAC_MOMENTUM             = _cfg.ekfac_momentum
-    EKFAC_WEIGHT_DECAY         = _cfg.ekfac_weight_decay
-    EKFAC_UPDATE_FREQ          = _cfg.ekfac_update_freq
-    EKFAC_EPSILON              = _cfg.ekfac_epsilon
-    EKFAC_MAX_FULL_FACTOR_DIM  = _cfg.ekfac_max_full_factor_dim
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     torch.manual_seed(SEED)

@@ -94,18 +94,6 @@ def get_optimizer(opt_name, model, args):
             update_freq=cfg.get("update_freq", 50),
             max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
         )
-    elif opt_name.lower() == "ekfac":
-        from optims import EKFAC
-        cfg = getattr(args, "ekfac", {})
-        return EKFAC(
-            model,
-            lr=args.learning_rate,
-            momentum=cfg.get("momentum", 0.9),
-            update_freq=cfg.get("update_freq", 50),
-            epsilon=cfg.get("epsilon", 1e-4),
-            max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
-            trainable_only=cfg.get("trainable_only", True),
-        )
     elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
         cfg = getattr(args, "vanilla", {})
         return SahaboseKFAC(
@@ -142,7 +130,7 @@ def get_optimizer(opt_name, model, args):
             warmup_steps=cfg.get("warmup_steps", 500),
             trainable_only=cfg.get("trainable_only", True),
         )
-    return None
+    raise ValueError(f"Unknown optimizer: {opt_name!r}")
 
 def run_training_for_optimizer(opt_name, model, args, tokenized_train, tokenized_eval, data_collator, use_cpu, bf16):
     print("\n" + "="*50)

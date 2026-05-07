@@ -2,7 +2,6 @@
 # AG News — LoRA fine-tuning optimizer benchmark
 # Script: scripts/ag_news.py
 #
-# Compares AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, EKFAC, and
 # Shampoo on 4-class news classification (World / Sports /
 # Business / Sci-Tech) using Gemma-2-9b with LoRA adapters.
 #
@@ -34,7 +33,6 @@ epochs: 1
 batch_size: 12
 
 # Base learning rate — used by AdamW and SGD directly;
-# second-order methods (KFAC / SAHABOSE / EKFAC / Shampoo)
 # declare their own learning rates in optimizer sections below
 learning_rate: 5.0e-6
 
@@ -54,12 +52,10 @@ output_dir: "./ag_news_lora_eval"
 # -------------------------------------------------------------
 # Optimizers to benchmark
 # List any subset — each is run sequentially on a fresh model.
-# Choices: adamw | sgd | vanilla | sahabose | ekfac | shampoo
 #   adamw        — AdamW (HuggingFace Trainer built-in)
 #   sgd          — SGD with momentum (Trainer built-in)
 #   vanilla      — Vanilla K-FAC (no annealing, no Bose)
 #   sahabose     — SAHABOSE-KFAC (Saha annealing + Bose condensation)
-#   ekfac        — Eigenvalue-corrected K-FAC
 #   shampoo      — Shampoo preconditioned SGD
 # -------------------------------------------------------------
 optimizers:
@@ -98,15 +94,6 @@ sahabose:
   warmup_steps: 1000
   trainable_only: true
 
-ekfac:
-  momentum: 0.9
-  update_freq: 50
-  epsilon: 1.0e-4
-  max_full_factor_dim: 1024
-  trainable_only: true
-  enable_diagnostics: true
-  diagnostics_interval: 1
-
 shampoo:
   momentum: 0.9
   update_freq: 50
@@ -123,7 +110,7 @@ shampoo:
 use_wandb: false
 
 # W&B project name (only used when use_wandb is true)
-wandb_project: "sahabose-kfac-ag-news"
+wandb_project: "anonymous-ag-news"
 
 
 # -------------------------------------------------------------

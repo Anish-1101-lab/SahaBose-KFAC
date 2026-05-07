@@ -17,7 +17,6 @@
 # -------------------------------------------------------------
 
 # Optimizers to benchmark in sequence (fresh model copy each time).
-# Choices: adamw | sgd | sahabose | kfac | ekfac | shampoo
 optimizers_to_run:
   - "sgd"
 
@@ -145,14 +144,7 @@ shampoo_max_full_factor_dim: 1024
 
 
 # -------------------------------------------------------------
-# Optimizer hyperparameters — EKFAC
 # Eigenvalue-corrected K-FAC: rescales each Kronecker factor's
 # eigenvectors by the per-sample gradient variance for a more
 # accurate Fisher approximation than vanilla KFAC.
 # -------------------------------------------------------------
-ekfac_lr: 3.0e-6
-ekfac_momentum: 0.9
-ekfac_weight_decay: 0.01
-ekfac_update_freq: 50
-ekfac_epsilon: 1.0e-4
-ekfac_max_full_factor_dim: 1024

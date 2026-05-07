@@ -1,6 +1,6 @@
 """
 Comparative fine-tuning of Gemma-2-9b on AG News (sh0416/ag_news) using LoRA.
-Compares: AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, EKFAC, and Shampoo.
+Compares: AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, and Shampoo.
 Metrics: Accuracy, Eval Loss, Train Loss.
 Diagnostics (for KFAC/Sahabose): Max LogDet, Mean Condition Number, Mean Condensation (k*), Mean Effective Rank.
 """
@@ -222,20 +222,6 @@ def get_optimizer(opt_name, model, args):
             enable_diagnostics=cfg.get("enable_diagnostics", True),
             diagnostics_interval=cfg.get("diagnostics_interval", 1),
         )
-    elif opt_name.lower() == "ekfac":
-        from optims.ekfac import EKFAC
-        cfg = getattr(args, "ekfac", {})
-        return EKFAC(
-            model,
-            lr=args.learning_rate,
-            momentum=cfg.get("momentum", 0.9),
-            update_freq=cfg.get("update_freq", 50),
-            epsilon=cfg.get("epsilon", 1e-4),
-            max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
-            trainable_only=cfg.get("trainable_only", True),
-            enable_diagnostics=cfg.get("enable_diagnostics", True),
-            diagnostics_interval=cfg.get("diagnostics_interval", 1),
-        )
     elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
         cfg = getattr(args, "vanilla", {})
         return SahaboseKFAC(
@@ -272,14 +258,14 @@ def get_optimizer(opt_name, model, args):
             warmup_steps=cfg.get("warmup_steps", 1000),
             trainable_only=cfg.get("trainable_only", True),
         )
-    return None
+    raise ValueError(f"Unknown optimizer: {opt_name!r}")
 
 
 def aggregate_diagnostics(opt):
     """
     Aggregate diagnostics from optimizer history.
     SAHABOSE stores entries with a factor_type field (_annealed preferred over _raw).
-    EKFAC and Shampoo store plain entries with no factor_type; all entries are used.
+    Shampoo stores plain entries with no factor_type; all entries are used.
     """
     diagnostics = {
         "max_logdet": 0.0,
@@ -295,7 +281,7 @@ def aggregate_diagnostics(opt):
     if not history:
         return diagnostics
 
-    # SAHABOSE entries carry a factor_type key; EKFAC/Shampoo entries do not.
+    # SAHABOSE entries carry a factor_type key; Shampoo entries do not.
     if "factor_type" in history[0]:
         factors = [d for d in history if "_annealed" in (d.get("factor_type") or "")]
         if not factors:

@@ -12,10 +12,9 @@
 #   "adamw"    — HuggingFace Trainer built-in AdamW
 #   "sahabose" — SAHABOSE-KFAC (Saha annealing + Bose condensation)
 #   "kfac"     — Vanilla KFAC (enable_bose=False, no spectral shaping)
-#   "ekfac"    — Eigenvalue-corrected KFAC
 #   "shampoo"  — Shampoo second-order optimizer
 # ------------------------------------------------------------------------------
-optimizers_to_run: ["adamw", "sahabose", "kfac", "ekfac", "shampoo"]
+optimizers_to_run: ["adamw", "sahabose", "kfac", "shampoo"]
 
 # ------------------------------------------------------------------------------
 # Model & dataset
@@ -89,14 +88,7 @@ kfac_warmup_steps: 200
 kfac_max_full_factor_dim: 2048
 
 # ------------------------------------------------------------------------------
-# EKFAC hyperparameters
 # ------------------------------------------------------------------------------
-ekfac_lr: 1.0e-4
-ekfac_momentum: 0.9
-ekfac_weight_decay: 0.01
-ekfac_update_freq: 10
-ekfac_epsilon: 1.0e-4       # eigenvalue floor for numerical stability
-ekfac_max_full_factor_dim: 2048
 
 # ------------------------------------------------------------------------------
 # Shampoo hyperparameters
