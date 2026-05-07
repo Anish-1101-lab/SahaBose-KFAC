@@ -143,7 +143,7 @@ Notes. N/A marks diagnostics not defined for non-curvature baselines. Captioning
 ### Install
 
 ```bash
-git clone https://github.com/Rishik00/SAHABOSE-KFAC.git
+git clone https://github.com/yourusername/SAHABOSE-KFAC.git
 cd SAHABOSE-KFAC
 
 python -m venv .venv
