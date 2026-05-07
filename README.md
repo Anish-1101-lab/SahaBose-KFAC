@@ -1,7 +1,7 @@
 # SahaBose-KFAC
 
 <p align="center">
-  <img src="assets/fig3_3d_loss_landscape.gif" width="720" alt="SahaBose-KFAC (white) converges smoothly while KFAC, AdamW, and SGD oscillate across the loss landscape">
+  <img src="assets/illustrative.gif" width="720" alt="Illustration of SahaBose-KFAC's (white) smoother convergence compared to KFAC, AdamW, and SGD oscillate across the loss landscape">
   <br>
   <em>SahaBose-KFAC (white) converges smoothly while KFAC, AdamW, and SGD oscillate across the loss landscape.</em>
 </p>
@@ -15,7 +15,7 @@
 
 > *SahaBose-KFAC decouples stability from efficiency in second-order optimization: Saha controls spectral brittleness while Bose reduces curvature overhead and limits tail-noise amplification.*
 
-[Quick Start](QUICKSTART.md) | [Website](https://pragyaai.github.io/sahabosekfac/)
+[Quick Start](QUICKSTART.md) | [Project Page](https://pragyaai.github.io/sahabosekfac/)
 
 ---
 
@@ -34,14 +34,7 @@
 ---
 
 ## Abstract
-
-**SahaBose-KFAC** extends KFAC with two complementary spectral operators inspired by the work of physicists Meghnad Saha and Satyendranath Bose:
-
-- **Saha spectral annealing** — replaces uniform damping with temperature-annealed, mode-wise weights in the Kronecker eigenbasis, suppressing brittle high-curvature directions early in training and relaxing as estimates stabilize.
-- **Bose curvature condensation** — concentrates inversion work on the smallest eigensubspace capturing target curvature mass, routing the noisy tail through a bounded fallback.
-
-Together, they decouple stability from efficiency. Validated on Flickr30k VLM tasks against AdamW and KFAC: **matched task performance with ~34% fewer active eigenvectors** (k* ≈ 436 vs. 663).
-
+Kronecker-Factored Approximate Curvature (KFAC) is a principled approximation to natural-gradient descent, but its use in modern deep networks is limited by two barriers: brittle stability from scalar global damping and high curvature-management cost from maintaining and inverting full-rank Kronecker factors. We introduce SahaBose-KFAC, a spectral KFAC extension that modifies only the factor-inversion step. It combines two complementary operators: (i) Saha spectral annealing replaces uniform damping with temperature-annealed, mode-wise spectral control in the Kronecker eigenbasis, suppressing unreliable directions early in training and relaxing this control as curvature estimates stabilize; and (ii) Bose curvature condensation ranks eigenmodes by stabilized Fisher contribution, concentrates computation on the smallest reliable head subspace, and routes the residual tail through a lightweight capped inverse. Together, Saha and Bose decouple stability from efficiency: Saha controls early spectral brittleness, while Bose limits persistent tail-noise amplification and reduces full-rank curvature effort. We evaluate SahaBose-KFAC on LLM benchmarks (SQuAD, SNLI, text classification) and VLM benchmarks (Flickr30k Captioning, VQA, Flickr30k retrieval), comparing against SGD, AdamW, Sophia, Shampoo, KFAC, E-KFAC, inverse-free KFAC, and low-rank KFAC/SKFAC. Across tasks, SahaBose-KFAC reduces divergence, broadens the stable hyperparameter region, and matches or improves downstream performance in most settings, making KFAC a more reliable optimization primitive for large-scale deep learning.
 ---
 
 
@@ -105,7 +98,7 @@ The head retains full curvature detail; the tail contributes bounded, stable cor
 
 ### Table 1: LLM results and ablations
 
-We summarize text classification, natural-language inference, and reading comprehension under a matched optimizer protocol. The upper block compares first-order, matrix-adaptive, and KFAC-family baselines; the lower block isolates the proposed Saha and Bose operators. Full SahaBose-KFAC gives the strongest stability-performance tradeoff: it reduces ill-conditioning, lowers condensation rank, and cuts divergence while staying task-competitive.
+We test our optimizer on text classification (AG), natural-language inference (SNLI), and question answering (SQuAD)
 
 | Optimizer | AG Acc. ↑ | AG Eval ↓ | κAG ↓ | SNLI Acc. ↑ | SNLI Eval ↓ | k*SNLI ↓ | SQuAD F1 ↑ | SQuAD Eval ↓ | k*SQuAD ↓ | Div. ↓ |
 |-----------|----------:|----------:|------:|------------:|------------:|---------:|-----------:|-------------:|----------:|-------:|

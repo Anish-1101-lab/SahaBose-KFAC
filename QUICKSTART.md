@@ -8,7 +8,7 @@ experiment.
 ## 1. Install
 
 ```bash
-git clone https://github.com/Rishik00/SAHABOSE-KFAC.git
+git clone https://github.com/yourusername/SAHABOSE-KFAC.git
 cd SAHABOSE-KFAC
 
 python -m venv .venv
@@ -17,16 +17,9 @@ source .venv/bin/activate        # Linux / macOS
 
 pip install -r requirements.txt
 ```
-
-Run examples and tests from the repository root so Python can import the local
-`sahabose_kfac` package.
-
 ---
 
 ## 2. Use the Optimizer
-
-The optimizer is exported directly from the package initializer at
-`sahabose_kfac/__init__.py`:
 
 ```python
 import torch
@@ -93,6 +86,19 @@ print(format_sahabose_coverage(report))
 Experiment settings live in YAML files under `configs/`. Edit the relevant
 config file, then pass it to the matching script.
 
+### LLM Benchmarks
+
+```bash
+# AG News text classification
+python scripts/ag_news.py --config configs/ag_news.yaml
+
+# SNLI natural language inference
+python scripts/snli.py --config configs/snli.yaml
+
+# SQuAD question answering
+python scripts/squad.py --config configs/squad.yaml
+```
+
 ### Flickr30k Image Captioning
 
 ```bash
@@ -107,19 +113,6 @@ python scripts/image_captioning.py --config configs/image_captioning.yaml
 
 ```bash
 python scripts/text_retrieval.py --config configs/text_retrieval.yaml
-```
-
-### LLM Benchmarks
-
-```bash
-# AG News text classification
-python scripts/ag_news.py --config configs/ag_news.yaml
-
-# SNLI natural language inference
-python scripts/snli.py --config configs/snli.yaml
-
-# SQuAD question answering
-python scripts/squad.py --config configs/squad.yaml
 ```
 
 ### VQA
