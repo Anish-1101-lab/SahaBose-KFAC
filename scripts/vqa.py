@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import inspect
 import json
 import os
 import sys
@@ -40,11 +41,11 @@ from sahabose_kfac import (
 from utils import load_config, plot_two_panel_metrics
 
 # ==============================================================================
-# CONFIG — module-level defaults
+# CONFIG - module-level defaults
 # These constants are placeholders only. At runtime, main() loads the YAML
 # specified via --config and overwrites every constant here using `global`
 # declarations before any helper function runs.
-# To change values, edit configs/vqa.yaml — not this block.
+# To change values, edit configs/vqa.yaml - not this block.
 # ==============================================================================
 
 OPTIMIZERS_TO_RUN = ["adamw", "sahabose", "kfac", "ekfac", "shampoo"]
@@ -335,28 +336,32 @@ def build_training_args(opt_name: str, output_dir: str) -> TrainingArguments:
         "adamw": ADAMW_WEIGHT_DECAY, "sahabose": SAHABOSE_WEIGHT_DECAY,
         "kfac": KFAC_WEIGHT_DECAY, "ekfac": EKFAC_WEIGHT_DECAY, "shampoo": SHAMPOO_WEIGHT_DECAY,
     }
-    return TrainingArguments(
-        output_dir=output_dir,
-        num_train_epochs=EPOCHS,
-        per_device_train_batch_size=BATCH_SIZE,
-        per_device_eval_batch_size=EVAL_BATCH_SIZE,
-        gradient_accumulation_steps=GRAD_ACCUM,
-        learning_rate=lr_map.get(opt_name, ADAMW_LR),
-        weight_decay=wd_map.get(opt_name, 0.0),
-        warmup_ratio=0.0 if is_second_order else ADAMW_WARMUP_RATIO,
-        lr_scheduler_type="constant" if is_second_order else "cosine",
-        bf16=use_bf16,
-        max_grad_norm=MAX_GRAD_NORM if opt_name == "adamw" else 0.0,
-        eval_strategy="epoch",
-        save_strategy="no",
-        logging_steps=LOG_INTERVAL,
-        seed=SEED,
-        report_to="none",
-        remove_unused_columns=False,
-        dataloader_num_workers=NUM_WORKERS,
-        dataloader_prefetch_factor=PREFETCH_FACTOR if NUM_WORKERS > 0 else None,
-        dataloader_pin_memory=PIN_MEMORY and torch.cuda.is_available(),
-    )
+    params = inspect.signature(TrainingArguments.__init__).parameters
+    eval_key = "evaluation_strategy" if "evaluation_strategy" in params else "eval_strategy"
+    kwargs = {
+        "output_dir": output_dir,
+        "num_train_epochs": EPOCHS,
+        "per_device_train_batch_size": BATCH_SIZE,
+        "per_device_eval_batch_size": EVAL_BATCH_SIZE,
+        "gradient_accumulation_steps": GRAD_ACCUM,
+        "learning_rate": lr_map.get(opt_name, ADAMW_LR),
+        "weight_decay": wd_map.get(opt_name, 0.0),
+        "warmup_ratio": 0.0 if is_second_order else ADAMW_WARMUP_RATIO,
+        "lr_scheduler_type": "constant" if is_second_order else "cosine",
+        "bf16": use_bf16,
+        "max_grad_norm": MAX_GRAD_NORM if opt_name == "adamw" else 0.0,
+        "save_strategy": "no",
+        "logging_steps": LOG_INTERVAL,
+        "seed": SEED,
+        "report_to": "none",
+        "remove_unused_columns": False,
+        "dataloader_num_workers": NUM_WORKERS,
+        "dataloader_pin_memory": PIN_MEMORY and torch.cuda.is_available(),
+    }
+    kwargs[eval_key] = "epoch"
+    if NUM_WORKERS > 0:
+        kwargs["dataloader_prefetch_factor"] = PREFETCH_FACTOR
+    return TrainingArguments(**kwargs)
 
 
 # ==============================================================================
@@ -453,6 +458,12 @@ def parse_args():
     return load_config(parser.parse_args().config)
 
 
+def maybe_select(dataset, max_samples):
+    if max_samples is None:
+        return dataset
+    return dataset.select(range(min(int(max_samples), len(dataset))))
+
+
 def main():
     _cfg = parse_args()
 
@@ -538,8 +549,8 @@ def main():
     print(f"Loading {TRAIN_REPO} ...")
     raw = load_dataset(TRAIN_REPO, split="train")
     split = raw.train_test_split(test_size=VAL_RATIO, seed=SEED)
-    raw_train = split["train"].select(range(min(MAX_TRAIN_SAMPLES, len(split["train"]))))
-    raw_val   = split["test"].select(range(min(MAX_VAL_SAMPLES, len(split["test"]))))
+    raw_train = maybe_select(split["train"], MAX_TRAIN_SAMPLES)
+    raw_val = maybe_select(split["test"], MAX_VAL_SAMPLES)
     print(f"Train: {len(raw_train):,} | Val: {len(raw_val):,}")
 
     map_kwargs = {"desc": "Formatting VQAv2"}
