@@ -88,12 +88,12 @@ def get_optimizer(opt_name, model, args):
             update_freq=cfg.get("update_freq", 50),
             max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
         )
-    elif opt_name == "Vanilla KFAC":
-        cfg = getattr(args, "vanilla", {})
+    elif opt_name.lower() in {"kfac", "vanilla kfac", "vanilla", "vanilla_kfac"}:
+        cfg = getattr(args, "kfac", getattr(args, "vanilla", {}))
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=cfg.get("update_freq", 10),
+            update_freq=cfg.get("update_freq", 50),
             damping=cfg.get("damping", 1e-4),
             momentum=cfg.get("momentum", 0.9),
             weight_decay=cfg.get("weight_decay", 0.0),
@@ -106,7 +106,7 @@ def get_optimizer(opt_name, model, args):
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=cfg.get("update_freq", 10),
+            update_freq=cfg.get("update_freq", 50),
             damping=cfg.get("damping", 1e-4),
             lp_tail=cfg.get("lp_tail", 10.0),
             mass_target=cfg.get("mass_target", 0.7),

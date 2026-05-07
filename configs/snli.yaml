@@ -51,7 +51,7 @@ seed: 42
 optimizers:
   - "adamw"
   - "sgd"
-  - "vanilla"
+  - "kfac"
   - "sahabose"
   - "shampoo"
 
@@ -91,7 +91,7 @@ lora_dropout: 0.05
 # `learning_rate` (top-level) is used as the base LR for all.
 # -------------------------------------------------------------
 
-vanilla:
+kfac:
   update_freq: 50
   damping: 0.01
   momentum: 0.9

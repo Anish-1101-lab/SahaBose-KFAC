@@ -31,7 +31,7 @@ from utils import load_config
 # To change values, edit configs/text_retrieval.yaml — not this block.
 # ==============================================================================
 
-OPTIMIZERS_TO_RUN = ["sgd"]
+OPTIMIZERS_TO_RUN = ["adamw", "sgd", "sahabose", "kfac", "shampoo"]
 
 SIGLIP_CHECKPOINT = "google/siglip-base-patch16-224"
 DATASET_NAME = "AnyModal/flickr30k"

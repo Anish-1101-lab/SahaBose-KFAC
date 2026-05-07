@@ -9,7 +9,6 @@
 #   python scripts/ag_news.py --config configs/ag_news.yaml
 # =============================================================
 
-
 # -------------------------------------------------------------
 # General / run settings
 # -------------------------------------------------------------
@@ -48,28 +47,30 @@ seed: 42
 # Root directory for per-optimizer checkpoints, logs, and plots
 output_dir: "./ag_news_lora_eval"
 
-
 # -------------------------------------------------------------
 # Optimizers to benchmark
 # List any subset — each is run sequentially on a fresh model.
 #   adamw        — AdamW (HuggingFace Trainer built-in)
 #   sgd          — SGD with momentum (Trainer built-in)
-#   vanilla      — Vanilla K-FAC (no annealing, no Bose)
+#   kfac         — Vanilla K-FAC (no annealing, no Bose)
 #   sahabose     — SAHABOSE-KFAC (Saha annealing + Bose condensation)
 #   shampoo      — Shampoo preconditioned SGD
 # -------------------------------------------------------------
 optimizers:
+  - "adamw"
+  - "sgd"
+  - "kfac"
+  - "sahabose"
   - "shampoo"
-
 
 # -------------------------------------------------------------
 # Per-optimizer hyperparameters
 # `learning_rate` (top-level) is used as the base LR for all.
-# enable_bose is definitional: always False for vanilla, True for sahabose.
+# enable_bose is definitional: always False for kfac, True for sahabose.
 # -------------------------------------------------------------
 
-vanilla:
-  update_freq: 10
+kfac:
+  update_freq: 50
   damping: 1.0e-4
   momentum: 0.9
   weight_decay: 0.0
@@ -80,7 +81,7 @@ vanilla:
   trainable_only: true
 
 sahabose:
-  update_freq: 10
+  update_freq: 50
   damping: 1.0e-4
   lp_tail: 10.0
   mass_target: 0.7
@@ -101,7 +102,6 @@ shampoo:
   enable_diagnostics: true
   diagnostics_interval: 1
 
-
 # -------------------------------------------------------------
 # Weights & Biases logging (optional)
 # -------------------------------------------------------------
@@ -111,7 +111,6 @@ use_wandb: false
 
 # W&B project name (only used when use_wandb is true)
 wandb_project: "anonymous-ag-news"
-
 
 # -------------------------------------------------------------
 # LoRA (Low-Rank Adaptation) — applied to q_proj and v_proj

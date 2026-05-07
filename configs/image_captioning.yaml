@@ -10,7 +10,6 @@
 #   python scripts/image_captioning.py --config configs/image_captioning.yaml
 # =============================================================
 
-
 # -------------------------------------------------------------
 # Run / General
 # -------------------------------------------------------------
@@ -18,14 +17,17 @@
 # Optimizers to benchmark in sequence (fresh model for each).
 # Choices: adamw | sgd | sahabose | kfac | shampoo
 optimizers:
+  - "adamw"
   - "sgd"
+  - "kfac"
+  - "sahabose"
+  - "shampoo"
 
 # Root directory for per-optimizer outputs (checkpoints, logs)
 output_dir: "./image_captioning_results"
 
 # Random seed for reproducibility across all optimizers
 seed: 1
-
 
 # -------------------------------------------------------------
 # Model / Dataset
@@ -54,7 +56,6 @@ max_val_samples: 500
 # Maximum caption token length; longer captions are truncated,
 # shorter ones are padded to this length
 max_caption_length: 64
-
 
 # -------------------------------------------------------------
 # Training loop
@@ -88,7 +89,6 @@ num_workers: 4
 # Useful when running on CPU or MPS (Apple Silicon).
 no_pin_memory: false
 
-
 # -------------------------------------------------------------
 # Generation / BLEU evaluation
 # Runs at the end of each epoch on the validation split.
@@ -104,14 +104,12 @@ max_new_tokens: 30
 # Beam search width — larger values improve quality but are slower
 num_beams: 3
 
-
 # -------------------------------------------------------------
 # Optimizer hyperparameters — AdamW
 # Standard adaptive gradient descent with weight decay.
 # -------------------------------------------------------------
 adamw_lr: 2.0e-5
 adamw_weight_decay: 0.01
-
 
 # -------------------------------------------------------------
 # Optimizer hyperparameters — SGD with Nesterov momentum
@@ -122,7 +120,6 @@ sgd_weight_decay: 0.01
 
 # Set true to disable Nesterov momentum (use plain heavy-ball SGD)
 no_sgd_nesterov: false
-
 
 # -------------------------------------------------------------
 # Optimizer hyperparameters — SAHABOSE-KFAC
@@ -155,7 +152,7 @@ sahabose_damping: 0.01
 
 # Factor update frequency (steps between Kronecker factor recomputation).
 # Lower → more accurate curvature, higher compute cost.
-sahabose_update_freq: 20
+sahabose_update_freq: 50
 
 # Heavy-ball momentum coefficient
 sahabose_momentum: 0.9
@@ -187,7 +184,6 @@ sahabose_lp_tail: 10.0
 # 0.7 means top 70% spectral mass is head; 30% is suppressed tail.
 sahabose_mass_target: 0.7
 
-
 # -------------------------------------------------------------
 # Optimizer hyperparameters — Vanilla KFAC
 # Standard Kronecker-factored curvature approximation with no
@@ -196,12 +192,11 @@ sahabose_mass_target: 0.7
 # -------------------------------------------------------------
 kfac_lr: 5.0e-6
 kfac_damping: 0.01
-kfac_update_freq: 20
+kfac_update_freq: 50
 kfac_momentum: 0.9
 kfac_weight_decay: 0.01
 kfac_warmup_steps: 500
 kfac_max_full_factor_dim: 1024
-
 
 # -------------------------------------------------------------
 # Optimizer hyperparameters — Shampoo

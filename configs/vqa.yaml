@@ -10,11 +10,12 @@
 # ------------------------------------------------------------------------------
 # Optimizers to compare (subset or all):
 #   "adamw"    — HuggingFace Trainer built-in AdamW
+#   "sgd"      — SGD with momentum
 #   "sahabose" — SAHABOSE-KFAC (Saha annealing + Bose condensation)
 #   "kfac"     — Vanilla KFAC (enable_bose=False, no spectral shaping)
 #   "shampoo"  — Shampoo second-order optimizer
 # ------------------------------------------------------------------------------
-optimizers_to_run: ["adamw", "sahabose", "kfac", "shampoo"]
+optimizers_to_run: ["adamw", "sgd", "sahabose", "kfac", "shampoo"]
 
 # ------------------------------------------------------------------------------
 # Model & dataset
@@ -62,12 +63,20 @@ adamw_warmup_ratio: 0.1     # fraction of total steps used for LR warmup
 max_grad_norm: 1.0          # gradient clipping (applied to AdamW only)
 
 # ------------------------------------------------------------------------------
+# SGD hyperparameters
+# ------------------------------------------------------------------------------
+sgd_lr: 5.0e-5
+sgd_momentum: 0.9
+sgd_weight_decay: 0.01
+sgd_nesterov: true
+
+# ------------------------------------------------------------------------------
 # SAHABOSE-KFAC hyperparameters
 # Full second-order optimizer with Saha spectral annealing + Bose condensation.
 # ------------------------------------------------------------------------------
 sahabose_lr: 1.0e-4
 sahabose_damping: 0.1       # Tikhonov damping added to Kronecker factors
-sahabose_update_freq: 10    # steps between Kronecker factor updates
+sahabose_update_freq: 50    # steps between Kronecker factor updates
 sahabose_momentum: 0.9
 sahabose_weight_decay: 0.01
 sahabose_warmup_steps: 200  # steps to warm alpha from alpha_min to alpha_max
@@ -81,7 +90,7 @@ sahabose_mass_target: 0.7   # fraction of eigenvalue mass classified as "head"
 # ------------------------------------------------------------------------------
 kfac_lr: 1.0e-4
 kfac_damping: 0.1
-kfac_update_freq: 10
+kfac_update_freq: 50
 kfac_momentum: 0.9
 kfac_weight_decay: 0.01
 kfac_warmup_steps: 200

@@ -1,6 +1,6 @@
 """
 Comparative fine-tuning of Gemma-2-9b on AG News (sh0416/ag_news) using LoRA.
-Compares: AdamW, SGD, Vanilla KFAC, SAHABOSE-KFAC, and Shampoo.
+Compares: AdamW, SGD, KFAC, SAHABOSE-KFAC, and Shampoo.
 Metrics: Accuracy, Eval Loss, Train Loss.
 Diagnostics (for KFAC/Sahabose): Max LogDet, Mean Condition Number, Mean Condensation (k*), Mean Effective Rank.
 """
@@ -222,12 +222,12 @@ def get_optimizer(opt_name, model, args):
             enable_diagnostics=cfg.get("enable_diagnostics", True),
             diagnostics_interval=cfg.get("diagnostics_interval", 1),
         )
-    elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
-        cfg = getattr(args, "vanilla", {})
+    elif opt_name.lower() in ["kfac", "vanilla", "vanilla_kfac"]:
+        cfg = getattr(args, "kfac", getattr(args, "vanilla", {}))
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=cfg.get("update_freq", 10),
+            update_freq=cfg.get("update_freq", 50),
             damping=cfg.get("damping", 1e-4),
             momentum=cfg.get("momentum", 0.9),
             weight_decay=cfg.get("weight_decay", 0.0),
@@ -243,7 +243,7 @@ def get_optimizer(opt_name, model, args):
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,
-            update_freq=cfg.get("update_freq", 10),
+            update_freq=cfg.get("update_freq", 50),
             damping=cfg.get("damping", 1e-4),
             lp_tail=cfg.get("lp_tail", 10.0),
             mass_target=cfg.get("mass_target", 0.7),

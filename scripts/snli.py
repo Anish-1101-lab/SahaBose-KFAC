@@ -94,8 +94,8 @@ def get_optimizer(opt_name, model, args):
             update_freq=cfg.get("update_freq", 50),
             max_full_factor_dim=cfg.get("max_full_factor_dim", 1024),
         )
-    elif opt_name.lower() in ["vanilla", "vanilla_kfac"]:
-        cfg = getattr(args, "vanilla", {})
+    elif opt_name.lower() in ["kfac", "vanilla", "vanilla_kfac"]:
+        cfg = getattr(args, "kfac", getattr(args, "vanilla", {}))
         return SahaboseKFAC(
             model,
             lr=args.learning_rate,

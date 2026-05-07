@@ -1,7 +1,7 @@
 """
 VQAv2 fine-tuning: PaliGemma + LoRA, optimizer comparison.
 
-Compares SAHABOSE-KFAC, Vanilla KFAC, Shampoo, and AdamW tracking:
+Compares AdamW, SGD, SAHABOSE-KFAC, KFAC, and Shampoo tracking:
 - Clock time
 - Peak VRAM (CUDA only)
 - CLM cross-entropy loss on answer tokens (eval proxy, not VQA accuracy)
@@ -48,7 +48,7 @@ from utils import load_config, plot_two_panel_metrics
 # To change values, edit configs/vqa.yaml - not this block.
 # ==============================================================================
 
-OPTIMIZERS_TO_RUN = ["adamw", "sahabose", "kfac", "shampoo"]
+OPTIMIZERS_TO_RUN = ["adamw", "sgd", "sahabose", "kfac", "shampoo"]
 
 MODEL_NAME = "google/paligemma-3b-mix-224"
 TRAIN_REPO = "Multimodal-Fatima/VQAv2_train"
@@ -81,7 +81,7 @@ MAX_GRAD_NORM = 1.0
 
 SAHABOSE_LR = 1e-4
 SAHABOSE_DAMPING = 0.1
-SAHABOSE_UPDATE_FREQ = 10
+SAHABOSE_UPDATE_FREQ = 50
 SAHABOSE_MOMENTUM = 0.9
 SAHABOSE_WEIGHT_DECAY = 0.01
 SAHABOSE_WARMUP_STEPS = 200
@@ -92,7 +92,7 @@ SAHABOSE_MASS_TARGET = 0.7
 
 KFAC_LR = 1e-4
 KFAC_DAMPING = 0.1
-KFAC_UPDATE_FREQ = 10
+KFAC_UPDATE_FREQ = 50
 KFAC_MOMENTUM = 0.9
 KFAC_WEIGHT_DECAY = 0.01
 KFAC_WARMUP_STEPS = 200
@@ -247,6 +247,16 @@ def build_optimizer(model, opt_name: str):
     if opt_name == "adamw":
         return None, {"lr": ADAMW_LR, "weight_decay": ADAMW_WEIGHT_DECAY}, coverage_summary
 
+    if opt_name == "sgd":
+        opt = torch.optim.SGD(
+            [p for p in model.parameters() if p.requires_grad],
+            lr=SGD_LR,
+            momentum=SGD_MOMENTUM,
+            weight_decay=SGD_WEIGHT_DECAY,
+            nesterov=SGD_NESTEROV,
+        )
+        return opt, {"lr": SGD_LR, "momentum": SGD_MOMENTUM, "weight_decay": SGD_WEIGHT_DECAY}, coverage_summary
+
     if opt_name == "sahabose":
         coverage_summary = validate_sahabose_coverage(model, label="PaliGemma VQA SAHABOSE-KFAC")
         opt = SahaboseKFAC(
@@ -269,7 +279,7 @@ def build_optimizer(model, opt_name: str):
         return opt, {"lr": SAHABOSE_LR, "damping": SAHABOSE_DAMPING, "enable_bose": True}, coverage_summary
 
     if opt_name == "kfac":
-        coverage_summary = validate_sahabose_coverage(model, label="PaliGemma VQA Vanilla KFAC")
+        coverage_summary = validate_sahabose_coverage(model, label="PaliGemma VQA KFAC")
         opt = SahaboseKFAC(
             model,
             lr=KFAC_LR,
@@ -307,11 +317,11 @@ def build_training_args(opt_name: str, output_dir: str) -> TrainingArguments:
     is_second_order = opt_name in {"sahabose", "kfac", "shampoo"}
     use_bf16 = BF16 and torch.cuda.is_available()
     lr_map = {
-        "adamw": ADAMW_LR, "sahabose": SAHABOSE_LR,
+        "adamw": ADAMW_LR, "sgd": SGD_LR, "sahabose": SAHABOSE_LR,
         "kfac": KFAC_LR, "shampoo": SHAMPOO_LR,
     }
     wd_map = {
-        "adamw": ADAMW_WEIGHT_DECAY, "sahabose": SAHABOSE_WEIGHT_DECAY,
+        "adamw": ADAMW_WEIGHT_DECAY, "sgd": SGD_WEIGHT_DECAY, "sahabose": SAHABOSE_WEIGHT_DECAY,
         "kfac": KFAC_WEIGHT_DECAY, "shampoo": SHAMPOO_WEIGHT_DECAY,
     }
     params = inspect.signature(TrainingArguments.__init__).parameters
@@ -451,6 +461,7 @@ def main():
     global EPOCHS, BATCH_SIZE, EVAL_BATCH_SIZE, GRAD_ACCUM, BF16, LOG_INTERVAL
     global NUM_WORKERS, PREFETCH_FACTOR, PIN_MEMORY, SEED, OUTPUT_DIR
     global ADAMW_LR, ADAMW_WEIGHT_DECAY, ADAMW_WARMUP_RATIO, MAX_GRAD_NORM
+    global SGD_LR, SGD_MOMENTUM, SGD_WEIGHT_DECAY, SGD_NESTEROV
     global SAHABOSE_LR, SAHABOSE_DAMPING, SAHABOSE_UPDATE_FREQ, SAHABOSE_MOMENTUM
     global SAHABOSE_WEIGHT_DECAY, SAHABOSE_WARMUP_STEPS, SAHABOSE_MAX_FULL_FACTOR_DIM
     global SAHABOSE_ENABLE_BOSE, SAHABOSE_LP_TAIL, SAHABOSE_MASS_TARGET
@@ -486,6 +497,10 @@ def main():
     ADAMW_WEIGHT_DECAY       = _cfg.adamw_weight_decay
     ADAMW_WARMUP_RATIO       = _cfg.adamw_warmup_ratio
     MAX_GRAD_NORM            = _cfg.max_grad_norm
+    SGD_LR                   = _cfg.sgd_lr
+    SGD_MOMENTUM             = _cfg.sgd_momentum
+    SGD_WEIGHT_DECAY         = _cfg.sgd_weight_decay
+    SGD_NESTEROV             = _cfg.sgd_nesterov
     SAHABOSE_LR              = _cfg.sahabose_lr
     SAHABOSE_DAMPING         = _cfg.sahabose_damping
     SAHABOSE_UPDATE_FREQ     = _cfg.sahabose_update_freq

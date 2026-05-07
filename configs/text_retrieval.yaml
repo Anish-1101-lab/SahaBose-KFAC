@@ -18,7 +18,11 @@
 
 # Optimizers to benchmark in sequence (fresh model copy each time).
 optimizers_to_run:
+  - "adamw"
   - "sgd"
+  - "sahabose"
+  - "kfac"
+  - "shampoo"
 
 # Directory for per-optimizer checkpoints and results
 output_dir: "./text_retrieval_siglip_eval"
